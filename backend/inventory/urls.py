@@ -9,6 +9,7 @@ from .views import (
     InventoryOutboundViewSet,
     InventoryProductViewSet,
     InventoryReceiptView,
+    InventoryReturnReceiptView,
     InventorySummaryView,
     InventoryTransactionViewSet,
     MaterialRemainderViewSet,
@@ -33,6 +34,7 @@ urlpatterns = [
     path("summary/", InventorySummaryView.as_view(), name="inventory-summary"),
     path("availability/", InventoryAvailabilityView.as_view(), name="inventory-availability"),
     path("receipts/", InventoryReceiptView.as_view(), name="inventory-receipt"),
+    path("return-receipts/", InventoryReturnReceiptView.as_view(), name="inventory-return-receipt"),
     path("", include(router.urls)),
 ]
 

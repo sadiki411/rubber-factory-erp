@@ -18,8 +18,9 @@ export function ProductStandardEditor({data,open,close,changed,initialTab='quali
   const bases = adopt ? data.standards.filter(s=>(!s.customer_key||s.customer_key===adopt.customer_code)&&
     (!s.applicable_order_id||s.applicable_order_id===adopt.order_id)&&
     (!s.snapshot.applicability?.customer_product_no||s.snapshot.applicability.customer_product_no===adopt.project_no)) : data.standards
-  const initial = bases.find(s=>s.id===data.auto_standard_id) || bases.find(s=>s.status==='ACTIVE'&&!s.applicable_order_id) || bases[0]
-  const valuesFor = (s?:PreparationStandard) => ({customer_key:s?.customer_key||data.orders[0]?.customer_code||data.orders[0]?.customer||'',source_kind:s?.source_kind||'FACTORY_PROCESS',source:s?.source||'',scope:s?.scope||'',applicable_order_id:s?.applicable_order_id,
+  const alreadyAdopted = adopt && bases.find(s=>s.status==='ACTIVE'&&s.applicable_order_id===adopt.order_id&&s.snapshot.customer_reference?.key===adopt.adoption_key)
+  const initial = alreadyAdopted || bases.find(s=>s.id===data.auto_standard_id) || bases.find(s=>s.status==='ACTIVE'&&!s.applicable_order_id) || bases[0]
+  const valuesFor = (s?:PreparationStandard) => ({customer_key:s?.customer_key??data.orders[0]?.customer_code??data.orders[0]?.customer??'',source_kind:s?.source_kind||'FACTORY_PROCESS',source:s?.source||'',scope:s?.scope||'',applicable_order_id:s?.applicable_order_id,
     whole_mold:s?.whole_mold||'UNKNOWN',applicability:s?.snapshot.applicability||{},appearance_ids:(s?.snapshot.appearance||data.appearance.slice(0,4)).map(a=>a.id),
     route:s?.snapshot.route||{confirmed:false,molding:true,patrol:true,deburr:true,inspection:true},packaging:s?.snapshot.packaging||{molds_per_card:100},
     hardness:s?.snapshot.hardness||{},bake:bakeForForm(s?.snapshot.bake),process_parameters:processForForm(s?.snapshot.process_parameters),import_source:s?.snapshot.import_source,
@@ -29,7 +30,7 @@ export function ProductStandardEditor({data,open,close,changed,initialTab='quali
   const fromOrder=adopt ? adoptedConditions(adopt) : undefined
   const sourceRows=data.criteria.filter(c=>!c.customer_order_source&&(!c.order_id||(adopt ? c.order_id===adopt.order_id : data.order_ids.includes(c.order_id))))
   const bakeFromOrder=fromOrder?.bake?bakeForForm(fromOrder.bake):initialValues.bake
-  const adoptedValues=adopt&&fromOrder ? {...initialValues,...fromOrder,source_kind:'CUSTOMER',applicability:{customer_product_no:adopt.project_no},
+  const adoptedValues=adopt&&fromOrder&&!alreadyAdopted ? {...initialValues,...fromOrder,source_kind:'CUSTOMER',applicability:{customer_product_no:adopt.project_no},
     process_parameters:processForForm({...initialValues.process_parameters,...fromOrder.process_parameters}),bake:bakeFromOrder,
     criteria:adoptedInspectionEntries(adopt,initialValues.criteria.filter(c=>c.customer_item||!data.criteria.some(row=>row.id===c.criterion_id&&row.customer_order_source)),String(bakeFromOrder.state||'')),
     route:{...initialValues.route,bake:bakeFromOrder.state==='APPLICABLE'}} : initialValues
@@ -41,6 +42,7 @@ export function ProductStandardEditor({data,open,close,changed,initialTab='quali
   const [selected,setSelected] = useState<number>()
   const [identityChecked,setIdentityChecked] = useState(false)
   const [versionId,setVersionId] = useState(initial?.id)
+  const [edited,setEdited] = useState(false)
   const [tab,setTab] = useState(initialTab)
   const [sourceStages,setSourceStages] = useState<Record<number,string>>({})
   const [addingAppearance,setAddingAppearance] = useState(false)
@@ -48,7 +50,7 @@ export function ProductStandardEditor({data,open,close,changed,initialTab='quali
   const readOnly=useReadOnly()
   const write = !readOnly&&data.can_maintain_standard && data.write_enabled
   const sourceHasHardness=adopt?.selection?.main.some(r=>r.key==='HD')===true
-  const markChanged = () => setSaved(undefined)
+  const markChanged = () => {setSaved(undefined);setEdited(true)}
   const bringCriterion = (c:PreparationSource) => {
     const stage=sourceStages[c.id]||c.stage
     if(!stage) return
@@ -64,6 +66,12 @@ export function ProductStandardEditor({data,open,close,changed,initialTab='quali
   const save = async (activate:boolean) => {
     setBusy(true);setError('')
     try {
+      const current=data.standards.find(s=>s.id===versionId)
+      if(!edited&&current?.status==='ACTIVE'&&(!adopt||alreadyAdopted?.id===current.id)) {
+        if(activate) {onActivated?.(current);close()}
+        message.success(`标准未修改，沿用 v${current.version}，未新增版本`)
+        return
+      }
       await form.validateFields()
       const values = form.getFieldsValue(true)
       if(!String(values.source||'').trim()) {setTab('source');throw new Error('请填写来源说明；已经导入的标准会自动填写。')}
@@ -98,8 +106,8 @@ export function ProductStandardEditor({data,open,close,changed,initialTab='quali
       const slot=`product-standard:${data.product.id}`
       const result = saved && saved.snapshot?.route?.confirmed===route.confirmed ? saved : await flowApi.saveStandard({...body,request_key:flowRequestKey(slot,body)})
       setSaved(result);finishFlowRequest(slot);changed()
-      if(activate) {const active=await flowApi.activateStandard(result.id);onActivated?.(active);changed();message.success(values.applicable_order_id?'已保存并用于本单制卡，旧卡不变':'已保存到本产品并生效，旧卡不变');close()}
-      else message.success('已保存到本产品的标准草稿，尚未生效')
+      if(activate) {const active=result.status==='ACTIVE'?result:await flowApi.activateStandard(result.id);onActivated?.(active);changed();message.success(result.status==='ACTIVE'?`内容相同，沿用 v${result.version}`:values.applicable_order_id?'已保存并用于本单制卡，旧卡不变':'已保存到本产品并生效，旧卡不变');close()}
+      else message.success(result.status==='ACTIVE'?`内容相同，沿用 v${result.version}`:'已保存到本产品的标准草稿，尚未生效')
     } catch(e) {if(typeof e==='object'&&e&&'errorFields' in e){setError('请补全标出的必填项，包括来源依据。');setTab('source')}else setError((e as Error).message||'保存失败，请重试；不会把读取失败当作保存成功。')}
     finally {setBusy(false)}
   }
@@ -131,7 +139,7 @@ export function ProductStandardEditor({data,open,close,changed,initialTab='quali
     {!adopt&&<Alert type="info" showIcon title="这里填写标准，不是本批实测值" />}
     {!write&&<Alert type="warning" title="当前只读，不能修改产品标准" />}
     {error&&<Alert type="error" title="未完成保存，请核对" description={error} />}
-    {!adopt&&data.standards.length>0&&<Space wrap style={{marginBlock:12}}><Typography.Text>已有版本：</Typography.Text><Select style={{minWidth:180,maxWidth:'100%'}} value={versionId} options={data.standards.map(s=>({value:s.id,label:`v${s.version} · ${{ACTIVE:'生效',DRAFT:'草稿',SUPERSEDED:'已替代',LEGACY:'旧记录待核'}[s.status]||s.status} · ${s.source}`}))} onChange={id=>{setVersionId(id);form.resetFields();form.setFieldsValue(valuesFor(data.standards.find(s=>s.id===id)));markChanged()}} /></Space>}
+    {!adopt&&data.standards.length>0&&<Space wrap style={{marginBlock:12}}><Typography.Text>已有版本：</Typography.Text><Select style={{minWidth:180,maxWidth:'100%'}} value={versionId} options={data.standards.map(s=>({value:s.id,label:`v${s.version} · ${{ACTIVE:'生效',DRAFT:'草稿',SUPERSEDED:'已替代',LEGACY:'旧记录待核'}[s.status]||s.status} · ${s.source}`}))} onChange={id=>{setVersionId(id);form.resetFields();form.setFieldsValue(valuesFor(data.standards.find(s=>s.id===id)));setSaved(undefined);setEdited(false)}} /></Space>}
     {adopt&&<Alert type="success" title={`已带入本单翔邦原表 · 客户 ${adopt.customer_code}`} description="检验以 6001 为准；2001 补缺只留产品资料。模温、加硫和二烤条件一并带入。" />}
     <Form form={form} layout="vertical" disabled={!write} initialValues={adoptedValues} onValuesChange={change=>{
       markChanged()

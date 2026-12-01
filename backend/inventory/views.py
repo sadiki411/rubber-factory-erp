@@ -3,11 +3,11 @@ import random
 import time
 
 from django.db import IntegrityError, OperationalError, connection, transaction
-from django.db.models import DecimalField, OuterRef, Q, Subquery, Sum
+from django.db.models import DecimalField, OuterRef, Prefetch, Q, Subquery, Sum
 from django.shortcuts import get_object_or_404
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import APIException, ValidationError
+from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
@@ -39,6 +39,7 @@ from .serializers import (
     InventoryProductSerializer,
     InventoryQualityUpdateSerializer,
     InventoryReceiptSerializer,
+    InventoryReturnReceiptSerializer,
     InventoryTransactionSerializer,
     InventoryTopUpInputSerializer,
     InventoryTopUpReadSerializer,
@@ -97,8 +98,16 @@ class InventoryPagination(PageNumberPagination):
     max_page_size = 1000
 
 
+def _stock_at_locations(*related):
+    return Prefetch(
+        "inventory_containers", to_attr="active_stock",
+        queryset=InventoryContainer.objects.filter(status=InventoryContainer.Status.ACTIVE)
+        .select_related("batch__product", *related).order_by("id"),
+    )
+
+
 class InventoryLocationViewSet(viewsets.ReadOnlyModelViewSet):
-    queryset = InventoryLocation.objects.all().prefetch_related("inventory_container__batch__product", "inventory_container__batch__inspector")
+    queryset = InventoryLocation.objects.all().prefetch_related(_stock_at_locations("batch__inspector"))
     serializer_class = InventoryLocationSerializer
     # Fixed locations are selector master data. Returning only the global first
     # page silently hides most of the 150 physical shelf positions.
@@ -126,19 +135,14 @@ class PublicInventoryLocationView(APIView):
     @extend_schema(responses=dict)
     def get(self, request, code):
         location = get_object_or_404(
-            InventoryLocation.objects.select_related("inventory_container__batch__product"),
+            InventoryLocation.objects.prefetch_related(_stock_at_locations()),
             code__iexact=code,
         )
-        container = location.current_container
-        product = container.batch.product if container else None
         # Never reuse the authenticated serializer here: it contains employee
         # names and may grow additional internal fields in future.
-        return Response({
-            "id": location.pk,
-            "code": location.code,
-            "label": location.label,
-            "is_active": location.is_active,
-            "container": {
+        def public_stock(container):
+            product = container.batch.product
+            return {
                 "container_code": container.container_code,
                 "container_type_label": container.get_container_type_display(),
                 "batch_no": container.batch.batch_no,
@@ -150,8 +154,18 @@ class PublicInventoryLocationView(APIView):
                 "quality_status_label": container.batch.get_quality_status_display(),
                 "bag_count": container.bag_count,
                 "pieces_per_bag": container.pieces_per_bag,
-            } if container else None,
-        })
+            }
+
+        payload = {
+            "id": location.pk,
+            "code": location.code,
+            "label": location.label,
+            "is_active": location.is_active,
+            "container": public_stock(location.active_stock[0]) if location.active_stock and not location.allows_multiple_containers else None,
+        }
+        if location.allows_multiple_containers:
+            payload["containers"] = [public_stock(container) for container in location.active_stock]
+        return Response(payload)
 
 
 class PublicInventoryLocationHistoryView(APIView):
@@ -332,6 +346,39 @@ class InventoryReceiptView(APIView):
         return Response(InventoryContainerSerializer(container).data, status=status.HTTP_201_CREATED)
 
 
+class InventoryReturnReceiptView(APIView):
+    @staticmethod
+    def _allowed(user):
+        from erp.permissions import is_read_only_user
+        return not is_read_only_user(user) and (user.is_staff or user.has_perm("inventory.add_inventorybatch"))
+
+    @extend_schema(responses=dict)
+    def get(self, request):
+        return Response({"can_receive": self._allowed(request.user)})
+
+    @extend_schema(request=InventoryReturnReceiptSerializer, responses=dict)
+    def post(self, request):
+        from .customer_returns import prepare_return_receipt, receive_customer_returns, return_receipt_token
+        if not self._allowed(request.user):
+            raise PermissionDenied("需库存入库管理权限。")
+        serializer = InventoryReturnReceiptSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        try:
+            if data.get("token"):
+                rows = receive_customer_returns(**data, user=request.user)
+                return Response({"location": "K10", "rows": rows, "total": sum(row["quantity"] for row in rows)}, status=201)
+            rows, _ = prepare_return_receipt(data["case_ids"])
+            token = return_receipt_token(rows, "K10", data["customer_only"], data["received_on"])
+            return Response({"location": "K10", "rows": rows, "total": sum(row["quantity"] for row in rows), "token": token})
+        except ValueError as exc:
+            raise ValidationError({"detail": str(exc)}) from exc
+        except OperationalError as exc:
+            if connection.vendor == "sqlite" and "locked" in str(exc).lower():
+                raise InventoryWriteBusy() from exc
+            raise
+
+
 class InventoryOutboundViewSet(viewsets.ModelViewSet):
     queryset = InventoryOutbound.objects.all().select_related("order", "created_by").prefetch_related("lines__container__batch__product")
     pagination_class = InventoryPagination
@@ -401,7 +448,7 @@ class InventorySummaryView(APIView):
             "failed_quantity": failed,
             "held_quantity": held,
             "active_containers": active.count(),
-            "occupied_locations": active.filter(location__isnull=False, location__rack_type__in=[InventoryLocation.RackType.LARGE, InventoryLocation.RackType.SMALL]).count(),
+            "occupied_locations": active.filter(location__isnull=False, location__is_active=True, location__rack_type__in=[InventoryLocation.RackType.LARGE, InventoryLocation.RackType.SMALL]).order_by().values("location_id").distinct().count(),
             "location_count": InventoryLocation.objects.filter(is_active=True, rack_type__in=[InventoryLocation.RackType.LARGE, InventoryLocation.RackType.SMALL]).count(),
         })
 

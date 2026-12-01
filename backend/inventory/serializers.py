@@ -59,18 +59,23 @@ class InventoryProductSerializer(serializers.ModelSerializer):
 
 class InventoryLocationSerializer(serializers.ModelSerializer):
     container = serializers.SerializerMethodField()
+    containers = serializers.SerializerMethodField()
 
     class Meta:
         model = InventoryLocation
         fields = [
             "id", "code", "rack_code", "rack_type", "level_no", "position_no",
-            "label", "is_active", "allows_basket", "allows_bag", "container",
+            "label", "is_active", "allows_basket", "allows_bag", "allows_multiple_containers", "container", "containers",
         ]
 
     def get_container(self, obj):
-        container = getattr(obj, "inventory_container", None)
-        if not container:
-            return None
+        return None if obj.allows_multiple_containers or not obj.active_stock else self._container(obj.active_stock[0])
+
+    def get_containers(self, obj):
+        return [self._container(container) for container in obj.active_stock] if obj.allows_multiple_containers else []
+
+    @staticmethod
+    def _container(container):
         return {
             "id": container.pk,
             "container_code": container.container_code,
@@ -93,6 +98,8 @@ class InventoryLocationSerializer(serializers.ModelSerializer):
             "received_on": container.batch.received_on,
             "unit_weight_g": container.batch.product.unit_weight_g,
             "updated_at": container.updated_at,
+            "source_return_no": container.batch.source_note if container.batch.source_type == InventoryBatch.SourceType.CUSTOMER_RETURN else "",
+            "customer_only": container.batch.customer_only,
         }
 
 
@@ -104,7 +111,7 @@ class InventoryBatchSerializer(serializers.ModelSerializer):
     class Meta:
         model = InventoryBatch
         fields = [
-            "id", "batch_no", "product", "received_on", "source_type", "source_note",
+            "id", "batch_no", "product", "received_on", "source_type", "source_note", "source_return_case", "customer_only",
             "quality_status", "inspector", "inspected_on", "notes", "total_quantity",
             "total_containers", "created_at", "updated_at",
         ]
@@ -170,6 +177,8 @@ class InventoryReceiptSerializer(serializers.Serializer):
         return value
 
     def validate(self, attrs):
+        if attrs.get("source_type") == InventoryBatch.SourceType.CUSTOMER_RETURN:
+            raise serializers.ValidationError({"source_type": "请从正式退回记录办理批次入库。"})
         if not attrs.get("product_id") and not attrs.get("product"):
             raise serializers.ValidationError({"product": "请选择已有产品或填写临时产品资料。"})
         if attrs.get("quality_status") == InventoryBatch.QualityStatus.PASSED and not attrs.get("inspector_id"):
@@ -196,6 +205,21 @@ class InventoryQualityUpdateSerializer(serializers.Serializer):
         if attrs["quality_status"] == InventoryBatch.QualityStatus.PASSED and not attrs.get("inspector_id"):
             raise serializers.ValidationError({"inspector_id": "已检合格必须选择品检员。"})
         return attrs
+
+
+class InventoryReturnReceiptSerializer(serializers.Serializer):
+    case_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1), allow_empty=False, max_length=150,
+    )
+    customer_only = serializers.CharField(max_length=150)
+    received_on = serializers.DateField()
+    token = serializers.RegexField(r"^[0-9a-f]{64}$", required=False)
+
+    def validate_received_on(self, value):
+        from django.utils import timezone
+        if value > timezone.localdate():
+            raise serializers.ValidationError("入库日期不能在未来。")
+        return value
 
 
 class InventoryMoveSerializer(serializers.Serializer):

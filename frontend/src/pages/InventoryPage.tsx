@@ -12,6 +12,7 @@ import { ThermalLocationLabel } from '../components/ThermalLocationLabel'
 import { PageTitle } from '../components/PageTitle'
 import { QualityQrScanner } from '../components/QualityQrScanner'
 import { InventoryTopUpHistory, InventoryTopUpModal } from '../components/InventoryTopUp'
+import { InventoryReturnReceipt } from '../components/InventoryReturnReceipt'
 import { inventoryLocationDetailUrl, isInventoryLocationCode, normalizeInventoryLocationCode } from '../inventory'
 import type { InventoryLocation, InventoryQualityStatus, MaterialRemainder, Order, QualityEmployee } from '../types'
 
@@ -32,6 +33,8 @@ function qualityTag(value?: InventoryQualityStatus) {
   const meta = value ? QUALITY_META[value] : undefined
   return <Tag color={meta?.color}>{meta?.label || value || '空位'}</Tag>
 }
+
+const stockIn = (location: InventoryLocation) => location.allows_multiple_containers ? location.containers ?? [] : location.container ? [location.container] : []
 
 export function InventoryPage({ initialLocationCode, onLocationDetailClose }: { initialLocationCode?: string; onLocationDetailClose?: () => void } = {}) {
   const readOnly = useReadOnly()
@@ -198,13 +201,9 @@ export function InventoryPage({ initialLocationCode, onLocationDetailClose }: { 
     const needle = query.trim().toLowerCase()
     if (!needle) return finishedLocations
     return finishedLocations.filter((location) => {
-      const item = location.container
       return location.code.toLowerCase().includes(needle)
-        || item?.container_code?.toLowerCase().includes(needle)
-        || item?.product_code?.toLowerCase().includes(needle)
-        || item?.product_name?.toLowerCase().includes(needle)
-        || item?.specification?.toLowerCase().includes(needle)
-        || item?.material?.toLowerCase().includes(needle)
+        || stockIn(location).some((item) => [item.container_code, item.product_code, item.product_name,
+          item.specification, item.material, item.source_return_no].some((value) => value?.toLowerCase().includes(needle)))
     })
   }, [finishedLocations, query])
   const grouped = useMemo(() => {
@@ -219,7 +218,7 @@ export function InventoryPage({ initialLocationCode, onLocationDetailClose }: { 
   const outboundContainers = (containersQuery.isError ? [] : containersQuery.data || [])
     .filter((item) => item.status === 'ACTIVE' && item.quantity > 0 && item.batch.quality_status !== 'HOLD')
   const containerOptions = outboundContainers.map((item) => ({ value: item.id,
-    label: `${item.container_code} · ${item.batch.product.specification || item.batch.product.product_name} · ${QUALITY_META[item.batch.quality_status].label} · 可出 ${item.quantity}` }))
+    label: `${item.location_code || ''} ${item.container_code} · ${item.batch.product.specification || item.batch.product.product_name} · ${QUALITY_META[item.batch.quality_status].label} · 可出 ${item.quantity}${item.batch.customer_only ? ` · 仅供 ${item.batch.customer_only}` : ''}` }))
   const orderOptions = (ordersQuery.data || []).map((order: Order) => ({ value: order.id, label: `${order.order_no}${order.item_no ? ` / ${order.item_no}` : ''} · ${order.specification}` }))
   const moveLocationOptions = moveTarget ? finishedLocations.filter((location) => location.id !== moveTarget.currentLocationId && !location.container && (moveTarget.containerType === 'BASKET' ? location.allows_basket : location.allows_bag)).map((location) => ({ value: location.id, label: `${location.code}${location.allows_basket ? ' · 可放筐/袋' : ' · 袋位'}` })) : []
 
@@ -341,10 +340,10 @@ export function InventoryPage({ initialLocationCode, onLocationDetailClose }: { 
 
   const locationColumns: TableColumnsType<InventoryLocation> = [
     { title: '库位', dataIndex: 'code', width: 140 },
-    { title: '容器', key: 'container', width: 130, render: (_, row) => row.container?.container_code || '空位' },
+    { title: '容器', key: 'container', width: 130, render: (_, row) => row.allows_multiple_containers ? `${stockIn(row).length} 批` : row.container?.container_code || '空位' },
     { title: '产品 / 规格', key: 'product', width: 230, render: (_, row) => row.container ? <span>{row.container.product_name || row.container.product_code || '-'}<br /><Typography.Text type="secondary">{row.container.specification || '-'} · {row.container.material || '-'}</Typography.Text></span> : '-' },
-    { title: '数量', key: 'quantity', width: 100, render: (_, row) => row.container?.quantity ?? '-' },
-    { title: '质量状态', key: 'quality', width: 110, render: (_, row) => qualityTag(row.container?.quality_status) },
+    { title: '数量', key: 'quantity', width: 100, render: (_, row) => row.allows_multiple_containers ? stockIn(row).reduce((sum, item) => sum + item.quantity, 0) : row.container?.quantity ?? '-' },
+    { title: '质量状态', key: 'quality', width: 110, render: (_, row) => row.allows_multiple_containers ? '见各批' : qualityTag(row.container?.quality_status) },
     { title: '批次品检员', key: 'inspector', width: 120, render: (_, row) => row.container?.inspector_name || '未登记' },
     { title: '操作', key: 'actions', width: 380, render: (_, row) => <Space size={0} wrap><Button type="link" size="small" onClick={() => setDetailLocation(row)}>查看</Button>{row.container ? <><Button disabled={readOnly} type="link" size="small" onClick={() => setTopUpTarget(row)}>追加入库</Button><Button disabled={readOnly} type="link" size="small" onClick={() => openProductCorrection(row.container!)}>改产品资料</Button><Button disabled={readOnly} type="link" size="small" onClick={() => openQuality(row.container!)}>改质量状态</Button><Button disabled={readOnly} type="link" size="small" onClick={() => openMove(row)}>移库</Button></> : null}</Space> },
   ]
@@ -457,6 +456,7 @@ export function InventoryPage({ initialLocationCode, onLocationDetailClose }: { 
       />
 
       {sourceReturn && <Button href={sourceReturn}>返回待办筛选</Button>}
+      <InventoryReturnReceipt enabled={!readOnly} onSaved={() => void queryClient.invalidateQueries({ queryKey: ['inventory'] })} />
       {summaryQuery.isError && <Alert type="error" title="库存汇总读取失败" action={<Button onClick={() => void summaryQuery.refetch()}>重试汇总</Button>} />}
       <Row gutter={[12, 12]} className="inventory-stats">
         <Col xs={12} sm={6}><Card><Statistic title="库存总量" value={summaryQuery.isSuccess ? summaryQuery.data.total_quantity : '读取中/失败'} suffix="件" /></Card></Col>
@@ -476,11 +476,11 @@ export function InventoryPage({ initialLocationCode, onLocationDetailClose }: { 
           <div className="inventory-map-grid">
             {grouped.map(([rack, items]) => {
               const sorted = [...items].sort((a, b) => (b.level_no || 0) - (a.level_no || 0) || (a.position_no || 0) - (b.position_no || 0))
-              return <Card key={rack} size="small" title={`${rack} · ${items[0]?.rack_type === 'SMALL' ? '小货架（袋位）' : '大货架（筐/袋位）'}`} className="inventory-rack-card">
+              return <Card key={rack} size="small" title={`${rack} · ${items[0]?.allows_multiple_containers ? '大铁框（单格分批）' : items[0]?.rack_type === 'SMALL' ? '小货架（袋位）' : '大货架（筐/袋位）'}`} className="inventory-rack-card">
                 <div className="inventory-location-grid">
-                  {sorted.map((location) => <button type="button" key={location.id} onClick={() => setDetailLocation(location)} className={`inventory-location-tile ${location.container ? 'occupied' : 'empty'} ${location.container?.quality_status?.toLowerCase() || ''}`}>
+                  {sorted.map((location) => <button type="button" key={location.id} onClick={() => setDetailLocation(location)} className={`inventory-location-tile ${stockIn(location).length ? 'occupied' : 'empty'} ${location.container?.quality_status?.toLowerCase() || ''}`}>
                     <strong>{location.code}</strong>
-                    {location.container ? <><span>{location.container.product_code || location.container.product_name || '未命名产品'}</span><span className="inventory-tile-quantity">{location.container.quantity} 件</span>{qualityTag(location.container.quality_status)}</> : <Typography.Text type="secondary">空位</Typography.Text>}
+                    {location.allows_multiple_containers && stockIn(location).length ? <span>{stockIn(location).length} 批 · {stockIn(location).reduce((sum, item) => sum + item.quantity, 0)} 件</span> : location.container ? <><span>{location.container.product_code || location.container.product_name || '未命名产品'}</span><span className="inventory-tile-quantity">{location.container.quantity} 件</span>{qualityTag(location.container.quality_status)}</> : <Typography.Text type="secondary">空位</Typography.Text>}
                   </button>)}
                 </div>
               </Card>
@@ -523,8 +523,22 @@ export function InventoryPage({ initialLocationCode, onLocationDetailClose }: { 
             <Descriptions.Item label="库位编号"><Typography.Text copyable strong>{activeDetailLocation.code}</Typography.Text></Descriptions.Item>
             <Descriptions.Item label="位置说明">{activeDetailLocation.label || `${activeDetailLocation.rack_code} 第${activeDetailLocation.level_no}层 第${activeDetailLocation.position_no}位`}</Descriptions.Item>
             <Descriptions.Item label="允许容器">{activeDetailLocation.allows_basket ? '筐、袋' : '袋'}</Descriptions.Item>
-            <Descriptions.Item label="当前状态">{activeDetailLocation.container ? qualityTag(activeDetailLocation.container.quality_status) : <Tag>空位</Tag>}</Descriptions.Item>
+            <Descriptions.Item label="当前状态">{activeDetailLocation.allows_multiple_containers ? <Tag>{stockIn(activeDetailLocation).length} 批</Tag> : activeDetailLocation.container ? qualityTag(activeDetailLocation.container.quality_status) : <Tag>空位</Tag>}</Descriptions.Item>
           </Descriptions>
+          {activeDetailLocation.allows_multiple_containers && stockIn(activeDetailLocation).length > 0 && <Space direction="vertical" style={{ width: '100%', marginTop: 16 }}>
+            {stockIn(activeDetailLocation).map((item) => <Card size="small" key={item.id} title={item.batch_no}>
+              <Space direction="vertical" size={4}>
+                <Typography.Text>{item.specification} / {item.material} · {item.quantity.toLocaleString()} 件</Typography.Text>
+                <Typography.Text type="secondary">{item.container_code}{item.source_return_no ? ` · ${item.source_return_no}` : ''}</Typography.Text>
+                <Space>{qualityTag(item.quality_status)}{item.customer_only && <Tag color="orange">仅供 {item.customer_only}，出货前核对客规</Tag>}</Space>
+                <Space wrap>
+                  {item.quality_status !== 'HOLD' && <Button disabled={readOnly} onClick={() => { closeLocationDetail(); openOutbound(item) }}>此批出库</Button>}
+                  <Button disabled={readOnly} onClick={() => openQuality(item)}>更新此批质量状态</Button>
+                  <Button disabled={readOnly} onClick={() => openMove({ ...activeDetailLocation, container: item })}>此批移库</Button>
+                </Space>
+              </Space>
+            </Card>)}
+          </Space>}
           {activeDetailLocation.container ? <Descriptions bordered size="small" column={1} style={{ marginTop: 16 }}>
             <Descriptions.Item label="产品">{activeDetailLocation.container.product_name || activeDetailLocation.container.product_code || '-'}</Descriptions.Item>
             <Descriptions.Item label="规格 / 材质">{activeDetailLocation.container.specification || '-'} / {activeDetailLocation.container.material || '-'}</Descriptions.Item>
@@ -534,7 +548,7 @@ export function InventoryPage({ initialLocationCode, onLocationDetailClose }: { 
             <Descriptions.Item label="库存批次">{activeDetailLocation.container.batch_no}</Descriptions.Item>
             <Descriptions.Item label="批次品检员">{activeDetailLocation.container.inspector_name || '未登记'}（追加部分见本次入库记录）</Descriptions.Item>
             <Descriptions.Item label="首次入库日期">{activeDetailLocation.container.received_on || '-'}</Descriptions.Item>
-          </Descriptions> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前为空库位"><Button disabled={readOnly} type="primary" icon={<InboxOutlined />} onClick={() => { receiptForm.setFieldValue('location_id', activeDetailLocation.id); closeLocationDetail(); setReceiptOpen(true) }}>在此库位入库</Button></Empty>}
+          </Descriptions> : stockIn(activeDetailLocation).length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前为空库位"><Button disabled={readOnly} type="primary" icon={<InboxOutlined />} onClick={() => { receiptForm.setFieldValue('location_id', activeDetailLocation.id); closeLocationDetail(); setReceiptOpen(true) }}>在此库位入库</Button></Empty>}
           {activeDetailLocation.container && <>
             {activeDetailLocation.container.quality_status !== 'PASSED' && <Alert style={{ marginTop: 16 }} type="warning" showIcon message={activeDetailLocation.container.quality_status === 'HOLD' ? '当前库存已冻结' : '暂存库存可按实际需要出库'} description={activeDetailLocation.container.quality_status === 'HOLD' ? '请先核实并解除冻结后再出库；移库不改变质量状态。' : '待检、不合格库存无需改成合格即可人工出库。出库保留原质量状态，不代表检验合格，也不会自动登记客户出货。'} />}
             <Space direction="vertical" className="inventory-detail-actions" style={{ width: '100%', marginTop: 16 }}>

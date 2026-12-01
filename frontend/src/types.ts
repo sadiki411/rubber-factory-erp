@@ -40,6 +40,7 @@ export interface InventoryContainer {
     quality_status: InventoryQualityStatus
     received_on: string
     source_note?: string
+    customer_only?: string
     product: InventoryProduct
     inspector?: number | null
     inspected_on?: string | null
@@ -57,6 +58,8 @@ export interface InventoryLocation {
   is_active: boolean
   allows_basket: boolean
   allows_bag: boolean
+  allows_multiple_containers?: boolean
+  containers?: NonNullable<InventoryLocation['container']>[]
   container?: {
     id: number
     container_code: string
@@ -77,6 +80,8 @@ export interface InventoryLocation {
     received_on?: string
     unit_weight_g?: string | number | null
     updated_at?: string
+    source_return_no?: string
+    customer_only?: string
   } | null
 }
 
@@ -115,6 +120,7 @@ export interface PublicInventoryLocation {
   code: string
   label: string
   is_active: boolean
+  containers?: NonNullable<PublicInventoryLocation['container']>[]
   container: {
     container_code: string
     container_type_label: string

@@ -90,7 +90,7 @@ export function FlowCardsPage() {
   const [groupListPage, setGroupListPage] = useState(1)
   const [groupSearch, setGroupSearch] = useState('')
   const initialized = useRef('')
-  const scope = useMemo(() => new URLSearchParams([...params].filter(([key]) => ['order_id', 'run_id', 'product_id', 'order_plan'].includes(key))), [params])
+  const scope = useMemo(() => new URLSearchParams([...params].filter(([key]) => ['order_id', 'order_ids', 'run_id', 'product_id', 'order_plan'].includes(key))), [params])
   const context = useQuery({ queryKey: ['flow-context', scope.toString()], queryFn: () => flowApi.context(scope), enabled: Boolean(scope.size) })
   const data = context.data
   const disabled = readOnly || !data?.write_enabled
@@ -131,8 +131,9 @@ export function FlowCardsPage() {
     setPreview(undefined); message.info('已载入上方表单；修改后点击“保存修改到当前准备组”，不会另建组')
   }
   if (params.get('bulk') === '1') return <div className="page-container flow-cards-page">
-    <PageTitle title="多订单工序卡打印" description="选择同一规格和材质的订单，合在一个打印任务里打印原卡。" extra={<Button onClick={()=>navigate(safeBusinessReturn(params.get('return_to'), '/orders'))}>返回订单管理</Button>} />
-    <FlowBatchPrintWorkspace key={params.toString()} specification={params.get('specification')||''} material={params.get('material')||''} readOnly={readOnly} />
+    <PageTitle title="多订单制卡 / 打印" description="可选多单试算并备卡，也可批量打印已生成的原卡。" extra={<Button onClick={()=>navigate(safeBusinessReturn(params.get('return_to'), '/orders'))}>返回订单管理</Button>} />
+    <FlowBatchPrintWorkspace key={params.toString()} specification={params.get('specification')||''} material={params.get('material')||''} readOnly={readOnly} initialPrepare={params.get('mode')==='prepare'}
+      onPrepare={ids=>navigate('/flow-cards?'+new URLSearchParams({order_ids:ids.join(','),order_plan:'1',return_to:location.pathname+location.search}))} />
   </div>
   if (data?.preparation_enabled) return <div className="page-container flow-cards-page">
     <PageTitle title="订单备卡与工序流转卡" description="订单、生产任务共用同一准备；只补缺项，不重录标准。" extra={<Space wrap>

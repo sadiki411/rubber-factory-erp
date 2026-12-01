@@ -17,6 +17,7 @@ export type FlowSnapshot = {
   card_molds?: number[]
   plan_source?: string
   append_confirmed?: boolean
+  batch_estimate?: {order_quantity:number; effective_cavities:number; defect_rate:string; suggested_molds:number}
   temperature_plan?: {mode:string;basis?:string;reference?:string}
   guidance?: PreparationGuidance[]
   process_parameters?: Record<string,{state?:string;value?:string;lower?:string;upper?:string;unit?:string;raw_text?:string}>
@@ -43,6 +44,7 @@ export type PreparationContext = Omit<FlowContext, 'standards' | 'criteria' | 'e
   standard_candidates?: Array<{id:number;version:number;customer_key:string;source:string;source_kind:string;guidance:PreparationGuidance[]}>
   original_reference_reviews?: Record<string,PreparationGuidance[]>
   order_plan?: boolean
+  batch_order_quantity?: number | null
   preparation_enabled: true; can_maintain_standard: boolean; standards: PreparationStandard[]; criteria: PreparationSource[]; existing_groups: PreparationGroup[]
   runs: Array<{id: number; segment_no: number; status: string; status_display: string; station_id: number | null; mold_id: number | null; planned_molds: number; historical: boolean}>
   available_ranges: number[][]; occupied_ranges: Array<{id: string; range_start: number; range_end: number; status: string}>; preferred_group: PreparationGroup | null
@@ -51,7 +53,7 @@ export type PreparationContext = Omit<FlowContext, 'standards' | 'criteria' | 'e
   paper_material_defaults?: PaperMaterial
 }
 export type PreparationGuidance = {key:string;label:string;value:string;state:string;instruction?:string;warning?:string;raw_reference?:string;owner:string}
-export type PlanPreview = {count:number;tail_molds:number|null;planned_molds:number|null;card_molds?:number[];snapshot?:{plan_basis?:string}}
+export type PlanPreview = {count:number;tail_molds:number|null;planned_molds:number|null;card_molds?:number[];snapshot?:{plan_basis?:string;batch_estimate?:FlowSnapshot['batch_estimate']}}
 export function splitPlannedMolds(total: number | null | undefined, per: number) {
   if (!Number.isInteger(total) || !total || total < 1 || !Number.isInteger(per) || per < 1 || Math.ceil(total / per) > 500) return []
   return Array.from({length: Math.ceil(total / per)}, (_, i) => Math.min(per, total - i * per))
@@ -66,7 +68,7 @@ export type PaperLayout = 'A4_TWO_UP' | 'A5_SINGLE' | 'SINGLE'
 export const DEFAULT_PAPER_LAYOUT: PaperLayout = 'A4_TWO_UP'
 export const PAPER_LAYOUT_LABEL: Record<PaperLayout, string> = { A4_TWO_UP: 'A4 双卡打印', A5_SINGLE: 'A5 一卡打印（A4 对折）', SINGLE: '原尺寸单卡' }
 export type PrintJob = { id: string; status: string; request_key: string; pdf_url: string; file_prepared: boolean; pdf_sha256: string; second_inspection?:boolean; paper_layout?: PaperLayout; items: Array<{ card_id: string; group_id?: string; card_no: string; sequence: number; denominator: number; proposed_reprint: number; status: string; active: boolean; order_refs?: string[] }> }
-export type FlowPrintOrder = { id: number; order_no:string; item_no:string; customer:string; status:string; due_date?:string; has_cards:boolean }
+export type FlowPrintOrder = { id: number; order_no:string; item_no:string; customer:string; status:string; due_date?:string; has_cards:boolean; order_quantity?:number; order_status?:string }
 export type FlowPrintOrderScope = { specification:string; material:string; order_ids:number[] }
 export type FlowPrintPlan = { packets:Array<Array<{ id:string; card_no:string; sequence:number; denominator:number; group_id:string; reprint:boolean; orders:FlowSnapshot['orders'] }>>; card_count:number; write_enabled:boolean; pending_jobs:Array<{id:string;card_ids:string[]}>; counts:{pending:number; reprint:number; identity_mismatch:number; first_print:number} }
 export type FlowContext = {

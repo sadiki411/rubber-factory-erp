@@ -24,6 +24,10 @@ class InventoryLocation(TimeStampedModel):
     is_active = models.BooleanField("启用", default=True, db_index=True)
     allows_basket = models.BooleanField("允许放筐", default=False)
     allows_bag = models.BooleanField("允许放袋", default=True)
+    allows_multiple_containers = models.BooleanField(
+        "允许同格多容器", default=False,
+        help_text="仅用于实体大框等一个物理格内需要分批存放、逐批出库的场景。",
+    )
 
     class Meta:
         ordering = ["rack_code", "level_no", "position_no", "code"]
@@ -38,6 +42,10 @@ class InventoryLocation(TimeStampedModel):
     def clean(self):
         from django.core.exceptions import ValidationError
 
+        if self.pk and self.inventory_containers.exists() and type(self).objects.filter(
+            pk=self.pk, allows_multiple_containers=not self.allows_multiple_containers
+        ).exists():
+            raise ValidationError({"allows_multiple_containers": "库位仍有容器，不能切换存放模式。"})
         if self.rack_type == self.RackType.FRIDGE:
             if self.level_no is not None or self.position_no is not None:
                 raise ValidationError("冰箱逻辑位不能设置层号或位置号。")
@@ -54,10 +62,6 @@ class InventoryLocation(TimeStampedModel):
                 raise ValidationError("小货架库位必须是 1-5 层、1-2 位。")
             if self.allows_basket or not self.allows_bag:
                 raise ValidationError("小货架固定为袋位，不允许放筐。")
-
-    @property
-    def current_container(self):
-        return getattr(self, "inventory_container", None)
 
     def __str__(self):
         return self.code
@@ -120,6 +124,7 @@ class InventoryBatch(TimeStampedModel):
         OPENING = "OPENING", "期初盘点"
         PRODUCTION_SURPLUS = "PRODUCTION_SURPLUS", "生产余量"
         MANUAL = "MANUAL", "手工入库"
+        CUSTOMER_RETURN = "CUSTOMER_RETURN", "客户退货"
         OTHER = "OTHER", "其他"
 
     batch_no = models.CharField("库存批次号", max_length=80, unique=True)
@@ -127,6 +132,11 @@ class InventoryBatch(TimeStampedModel):
     received_on = models.DateField("入库日期", default=timezone.localdate, db_index=True)
     source_type = models.CharField("入库来源", max_length=30, choices=SourceType.choices, default=SourceType.MANUAL)
     source_note = models.CharField("来源说明", max_length=500, blank=True, default="")
+    source_return_case = models.OneToOneField(
+        "quality.QualityReworkCase", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="inventory_receipt_batch",
+    )
+    customer_only = models.CharField("仅限客户", max_length=150, blank=True, default="")
     quality_status = models.CharField("质量状态", max_length=12, choices=QualityStatus.choices, default=QualityStatus.WAITING, db_index=True)
     inspector = models.ForeignKey(
         "quality.QualityEmployee", related_name="inventory_batches_inspected",
@@ -155,10 +165,11 @@ class InventoryContainer(TimeStampedModel):
     container_code = models.CharField("容器编号", max_length=80, unique=True)
     batch = models.ForeignKey(InventoryBatch, related_name="containers", on_delete=models.PROTECT)
     container_type = models.CharField("容器类型", max_length=10, choices=ContainerType.choices)
-    location = models.OneToOneField(
-        InventoryLocation, related_name="inventory_container", on_delete=models.PROTECT,
+    location = models.ForeignKey(
+        InventoryLocation, related_name="inventory_containers", on_delete=models.PROTECT,
         null=True, blank=True,
     )
+    shared_location = models.BooleanField(default=False, editable=False)
     bag_count = models.PositiveIntegerField("袋数", default=1)
     pieces_per_bag = models.PositiveIntegerField("每袋数量", null=True, blank=True)
     quantity = models.PositiveIntegerField("库存数量", validators=[MinValueValidator(0)])
@@ -167,10 +178,17 @@ class InventoryContainer(TimeStampedModel):
 
     class Meta:
         ordering = ["batch_id", "container_code"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["location"], condition=Q(shared_location=False),
+                name="inventory_one_container_per_standard_location",
+            ),
+        ]
 
     def clean(self):
         from django.core.exceptions import ValidationError
 
+        self.shared_location = bool(self.location_id and self.location.allows_multiple_containers)
         if self.container_type == self.ContainerType.BASKET and self.location_id:
             if not self.location.allows_basket:
                 raise ValidationError({"location": "该库位不允许放筐。"})
@@ -188,6 +206,8 @@ class InventoryContainer(TimeStampedModel):
 
     def save(self, *args, **kwargs):
         self.full_clean()
+        if kwargs.get("update_fields") and "location" in kwargs["update_fields"]:
+            kwargs["update_fields"] = set(kwargs["update_fields"]) | {"shared_location"}
         return super().save(*args, **kwargs)
 
     def __str__(self):

@@ -3,7 +3,7 @@ import { safeBusinessReturn } from '../navigation'
 import { EditOutlined, FileExcelOutlined, HistoryOutlined, PlusOutlined, SearchOutlined, WarningOutlined } from '@ant-design/icons'
 import { Alert, Button, Card, Descriptions, Drawer, Empty, Grid, Input, List, Pagination, Select, Space, Table, Tabs, Tag, Typography } from 'antd'
 import type { TableColumnsType } from 'antd'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import dayjs from 'dayjs'
 import utc from 'dayjs/plugin/utc'
 import { useEffect, useState } from 'react'
@@ -11,6 +11,7 @@ import { materialReceiptApi, orderApi, toList } from '../api/client'
 import { BusinessImportDrawer } from '../components/BusinessImportDrawer'
 import { BusinessImportHistoryDrawer } from '../components/BusinessImportHistoryDrawer'
 import { MaterialReceiptDrawer } from '../components/MaterialReceiptDrawer'
+import { MaterialReceiptBulkLink } from '../components/MaterialReceiptBulkLink'
 import { OrderFormDrawer } from '../components/OrderFormDrawer'
 import { OrderFinalYieldDrawer, OrderYieldCell } from '../components/OrderFinalYieldDrawer'
 import { PageTitle } from '../components/PageTitle'
@@ -93,6 +94,9 @@ function ProcessCardStatusTag({ status = 'NOT_RECEIVED' }: { status?: OrderProce
 
 export function OrdersPage() {
   const readOnly = useReadOnly()
+  const queryClient = useQueryClient()
+  const [bulkReceipt, setBulkReceipt] = useState(false)
+  const [bulkReceiptNotice, setBulkReceiptNotice] = useState('')
   const [allColumns, setAllColumns] = useState(false)
   const [showTargetReceipt, setShowTargetReceipt] = useState(true)
   const targetReceiptId = Number(new URLSearchParams(window.location.search).get('receipt_id')) || undefined
@@ -297,7 +301,7 @@ export function OrdersPage() {
 
       {showingOrders ? (
         <>
-          <Card className="filter-card" extra={<Button href={`/flow-cards?bulk=1&return_to=${encodeURIComponent(location.pathname+location.search)}`}>批量打印工序卡</Button>}>
+          <Card className="filter-card" extra={<Button href={`/flow-cards?bulk=1&mode=prepare&return_to=${encodeURIComponent(location.pathname+location.search)}`}>多单制卡 / 批量打印</Button>}>
             <div className="business-filter-row order-filter-row">
               <Input allowClear prefix={<SearchOutlined />} placeholder="搜索订单号、项次、产品、规格、材质或批次" value={query} onChange={(event) => setQuery(event.target.value)} />
               <Select aria-label="生产安排筛选" value={productionRequired} onChange={(value) => { setOrderPage(1); setProductionRequired(value) }} options={[{ value: '', label: '全部生产安排' }, { value: 'yes', label: '需要生产' }, { value: 'no', label: '无需生产' }]} />
@@ -429,8 +433,16 @@ export function OrdersPage() {
             <div className="business-filter-row receipt-filter-row">
               <Input allowClear prefix={<SearchOutlined />} placeholder="搜索发料单订单号、项次、成品、规格、材质或批次" value={receiptQuery} onChange={(event) => setReceiptQuery(event.target.value)} />
               <Select value={receiptLink} onChange={setReceiptLink} options={[{ value: '', label: '全部关联状态' }, { value: 'unlinked', label: '仅看待关联' }, { value: 'linked', label: '仅看已关联' }]} />
+              <Button disabled={readOnly || receiptsQuery.isFetching || receiptsQuery.isError} onClick={() => {setBulkReceiptNotice(''); setBulkReceipt(true)}}>批量关联订单</Button>
             </div>
           </Card>
+          {bulkReceiptNotice && <Alert type="success" showIcon message={bulkReceiptNotice}/>}
+          {bulkReceipt && <MaterialReceiptBulkLink receipts={receipts} onClose={() => setBulkReceipt(false)} onSaved={result => {
+            setBulkReceipt(false)
+            setBulkReceiptNotice(`已关联 ${result.count} 条、${result.weight_kg} kg 到 ${result.order_no}/${result.item_no || '-'}`)
+            void queryClient.invalidateQueries({queryKey:['material-receipts']})
+            void queryClient.invalidateQueries({queryKey:['orders']})
+          }}/>}
           {unlinkedReceiptCount > 0 && <Alert className="business-page-alert" type="warning" showIcon title={`有 ${unlinkedReceiptCount} 条发料记录尚未关联具体订单`} description="这些重量暂未计入订单“已发胶料”。选择“仅看待关联”，再点击记录并关联订单明细，保存后会立即重新汇总。" />}
           {receiptsQuery.isError && <Alert className="business-page-alert" type="error" showIcon title="发料记录读取失败" description={(receiptsQuery.error as Error).message} />}
           {mobile ? (

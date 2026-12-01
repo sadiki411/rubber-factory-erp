@@ -136,6 +136,58 @@ class PreparationTests(QualityTestMixin, TestCase):
         self.assertEqual(response.json()["count"], 4)
         self.assertFalse(CardGroup.objects.exists())
 
+    def test_direct_batch_estimate_can_be_saved_without_standard_and_adopted_explicitly(self):
+        self.order.source_system = "艾斯霖"
+        self.order.save(update_fields=["source_system"])
+        self.order.order_quantity = 1000
+        self.order.save()
+        other = QualityOrder.objects.create(order_no="SYNTH-BATCH-B", item_no="2",
+            product_specification=self.product, specification=self.product.specification, material=self.product.material,
+            source_system="艾斯霖", order_quantity=2001, created_by=self.user)
+        ids = [self.order.pk, other.pk]
+        response = self.client.get("/api/flow-cards/context/", {"order_ids": ",".join(map(str, ids)), "order_plan": "1"})
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual((response.json()["order_ids"], response.json()["batch_order_quantity"]), (ids, 3001))
+        body = self.body(order_ids=ids, order_plan=True, batch_effective_cavities=10, batch_defect_rate="5")
+        preview = self.client.post("/api/flow-cards/groups/preview/", body, format="json")
+        self.assertEqual(preview.status_code, 200, preview.content)
+        self.assertEqual(preview.json()["card_molds"], [100, 100, 100, 16])
+        self.assertFalse(CardGroup.objects.exists())
+        draft = p.save_draft(body, self.user)
+        self.assertCountEqual(draft.orders.values_list("pk", flat=True), ids)
+        self.assertIsNone(draft.standard_id)
+        self.assertEqual(draft.snapshot["plan_source"], "BATCH_ESTIMATE")
+        with self.assertRaises(s.ValidationError):
+            s.generate_group(draft, self.user)
+        self.standard(customer_key="艾斯霖")
+        confirmed = p.save_draft({**body, "request_key": uuid.uuid4().hex, "group_id": str(draft.pk),
+            "expected_revision": draft.revision, "planned_molds": 320, "card_molds": [100, 100, 100, 20]}, self.user)
+        s.generate_group(confirmed, self.user)
+        self.assertEqual(list(confirmed.cards.values_list("planned_molds", flat=True)), [100, 100, 100, 20])
+        self.assertFalse(ProductionRun.objects.exists())
+        self.assertFalse(QualityShipmentBatch.objects.exists())
+
+    def test_direct_batch_rejects_unmatched_customer_and_missing_ids(self):
+        other = QualityOrder.objects.create(order_no="SYNTH-BATCH-X", product_specification=self.product,
+            specification=self.product.specification, material=self.product.material, source_system="艾斯霖",
+            order_quantity=100, created_by=self.user)
+        for ids in ([self.order.pk, other.pk], [self.order.pk, 2147483647]):
+            with self.assertRaises(s.ValidationError):
+                p.build_plan(self.body(order_ids=ids, order_plan=True, planned_molds=10))
+        self.assertFalse(CardGroup.objects.exists())
+
+    def test_same_standard_content_does_not_create_version_criterion_or_audit(self):
+        from .models import StandardRevision, TraceAudit
+        first = self.standard()
+        before = (StandardRevision.objects.count(), ProductInspectionCriterion.objects.count(), TraceAudit.objects.count())
+        again = self.standard()
+        self.assertEqual(first.pk, again.pk)
+        self.assertEqual(before, (StandardRevision.objects.count(), ProductInspectionCriterion.objects.count(), TraceAudit.objects.count()))
+        changed = self.standard(source="合成来源变更；审核通过")
+        self.assertNotEqual(changed.pk, first.pk)
+        first.refresh_from_db()
+        self.assertEqual(first.status, "SUPERSEDED")
+
     def test_order_direct_reuses_previously_run_bound_cards_instead_of_reissuing(self):
         self.standard()
         run = self.create_run()

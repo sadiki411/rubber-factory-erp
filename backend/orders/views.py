@@ -1,10 +1,13 @@
 import hashlib
 import logging
 import re
+import json
+from hashlib import sha256
 from uuid import UUID
 from zipfile import BadZipFile
 
 from django.core.files.base import ContentFile
+from django.core import signing
 from django.db import OperationalError, transaction
 from django.db.models import Case, F, IntegerField, Q, Value, When
 from django.http import HttpResponse
@@ -50,8 +53,10 @@ from .serializers import (
     ProductSpecificationSerializer,
 )
 from .services import (
+    model_snapshot,
     order_production_requirement_status,
     production_totals_by_order,
+    record_revision,
     with_order_activity,
 )
 
@@ -463,6 +468,69 @@ class BusinessOrderViewSet(RevisionHistoryMixin, NoDeleteModelViewSet):
 class MaterialReceiptViewSet(RevisionHistoryMixin, NoDeleteModelViewSet):
     serializer_class = MaterialReceiptSerializer
     revision_record_type = BusinessRecordRevision.RecordType.MATERIAL_RECEIPT
+
+    @action(detail=False, methods=["post"], url_path="bulk-link")
+    def bulk_link(self, request):
+        from rest_framework import serializers
+
+        class Selection(serializers.Serializer):
+            order_id = serializers.IntegerField(min_value=1)
+            receipt_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), allow_empty=False, max_length=250)
+            apply = serializers.BooleanField(default=False)
+            preview_token = serializers.CharField(required=False, max_length=2000)
+
+        payload = Selection(data=request.data)
+        payload.is_valid(raise_exception=True)
+        values = payload.validated_data
+        ids = sorted(set(values["receipt_ids"]))
+        with transaction.atomic():
+            if values["apply"]:
+                MaterialReceipt.objects.filter(pk=0).update(order_no=F("order_no"))
+            order_query = QualityOrder.objects.exclude(status="CANCELLED")
+            receipt_query = MaterialReceipt.objects.filter(pk__in=ids).order_by("pk")
+            if values["apply"]:
+                order_query, receipt_query = order_query.select_for_update(), receipt_query.select_for_update()
+            order = get_object_or_404(order_query, pk=values["order_id"])
+            receipts = list(receipt_query)
+            if len(receipts) != len(ids):
+                raise DRFValidationError({"detail": "有发料记录已不存在，请重新选择。"})
+            pending = []
+            for receipt in receipts:
+                if receipt.order_id == order.pk:
+                    continue
+                def norm(value):
+                    return (value or "").strip().casefold()
+                if receipt.order_id or any(
+                    norm(old) and norm(new) and norm(old) != norm(new) for old, new in (
+                        (receipt.order_no, order.order_no), (receipt.item_no, order.item_no),
+                        (receipt.specification, order.specification), (receipt.material, order.material),
+                    )
+                ):
+                    raise DRFValidationError({"detail": f"发料记录 #{receipt.pk}（{receipt.batch_no or '无批号'}）已关联其他订单，或原订单/产品不匹配；本次全部未改。"})
+                pending.append(receipt)
+            identity = sha256(json.dumps([request.user.pk, order.pk, order.order_no, order.item_no, order.specification,
+                order.material, order.updated_at.isoformat(), [[r.pk, r.order_id, str(r.weight_kg), r.updated_at.isoformat()] for r in receipts]],
+                ensure_ascii=False).encode()).hexdigest()
+            signer = signing.TimestampSigner(salt="orders.bulk-material-link")
+            if values["apply"]:
+                try:
+                    matches = signer.unsign(values.get("preview_token", ""), max_age=1800) == identity
+                except signing.BadSignature:
+                    matches = False
+                if not matches and pending:
+                    return Response({"detail": "订单或发料记录已变化，或预览已过期。请重新核对后提交。"}, status=409)
+                for receipt in pending:
+                    before = model_snapshot(receipt)
+                    receipt.order = order
+                    receipt.save(update_fields=["order", "updated_at"])
+                    record_revision(receipt, request.user, BusinessRecordRevision.Action.UPDATE, before=before)
+            return Response({
+                "order_no": order.order_no, "item_no": order.item_no,
+                "count": len(pending), "already_linked": len(receipts) - len(pending),
+                "weight_kg": str(sum((receipt.weight_kg for receipt in pending), 0)),
+                "preview_token": signer.sign(identity) if not values["apply"] else None,
+                "applied": values["apply"],
+            })
 
     @extend_schema(
         parameters=[

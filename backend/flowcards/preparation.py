@@ -5,7 +5,7 @@ Existing frozen groups are deliberately outside the new planning algorithm.
 """
 from collections import defaultdict
 from copy import deepcopy
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_CEILING
 
 from django.conf import settings
 from django.db import transaction
@@ -99,22 +99,34 @@ def is_open_run(run):
 
 
 def resolve(params):
-    from .services import get_row
+    from .services import get_row, integer
+    raw_ids = params.getlist("order_ids") if hasattr(params, "getlist") else params.get("order_ids", [])
+    if isinstance(raw_ids, str):
+        raw_ids = raw_ids.split(",")
+    elif isinstance(raw_ids, list) and len(raw_ids) == 1 and isinstance(raw_ids[0], str) and "," in raw_ids[0]:
+        raw_ids = raw_ids[0].split(",")
+    if not isinstance(raw_ids, list) or len(raw_ids) > 200:
+        raise ValidationError({"order_ids": "最多选择200个订单项次。"})
+    requested = {integer(v, "order_ids", maximum=2147483647) for v in raw_ids}
     run = get_row(ProductionRun, params["run_id"], "run_id") if params.get("run_id") else None
     order = get_row(QualityOrder, params["order_id"], "order_id") if params.get("order_id") else None
-    candidates = list(run_rows(order).select_related("station", "mold")) if order else ([run] if run else [])
-    if run and order and order.pk not in run_order_ids(run):
-        raise ValidationError({"run_id": "订单不属于指定生产段。"})
-    if order and not run and params.get("order_plan") not in (True, "1", "true"):
+    if requested and order and order.pk not in requested:
+        raise ValidationError({"order_ids": "当前订单不在所选项次中。"})
+    candidates = list(run_rows(order).select_related("station", "mold")) if order and len(requested) <= 1 else ([run] if run else [])
+    if order and not run and len(requested) <= 1 and params.get("order_plan") not in (True, "1", "true"):
         active = [r for r in candidates if is_open_run(r) and r.product_specification_id == order.product_specification_id]
         if len(active) == 1:
             run = active[0]
-    pid = params.get("product_id") or (run.product_specification_id if run else None) or (order.product_specification_id if order else None)
-    product = get_row(ProductSpecification, pid, "product_id")
-    if (run and run.product_specification_id != product.pk) or (order and order.product_specification_id != product.pk):
-        raise ValidationError({"product_id": "来源未明确关联同一产品，先核对产品档案。"})
-    ids = run_order_ids(run) if run else [order.pk] if order else []
+    ids = set(run_order_ids(run)) if run else requested or ({order.pk} if order else set())
+    if run and (requested - ids or (order and order.pk not in ids)):
+        raise ValidationError({"run_id": "订单不属于指定生产段。"})
     orders = list(QualityOrder.objects.filter(pk__in=ids).select_related("source_batch", "last_source_batch").order_by("id"))
+    if len(orders) != len(ids):
+        raise ValidationError({"order_ids": "有订单项次已不存在，请重新选择。"})
+    pid = params.get("product_id") or (run.product_specification_id if run else None) or (orders[0].product_specification_id if orders else None)
+    product = get_row(ProductSpecification, pid, "product_id")
+    if (run and run.product_specification_id != product.pk) or any(o.product_specification_id != product.pk for o in orders):
+        raise ValidationError({"product_id": "来源未明确关联同一产品，先核对产品档案。"})
     return product, run, orders, candidates
 
 
@@ -252,6 +264,9 @@ def context(params, user):
     from .views import group_data
     product, run, orders, runs = resolve(params)
     inspections = ci.get_order_snapshots(orders)
+    direct_batch = not run and len(orders) > 1
+    if direct_batch:
+        check_direct_batch(orders, inspections)
     standards = applicable_standards(product, run, orders, inspections)
     active = [s for s in standards if s.status == "ACTIVE"]
     # Order exceptions must be explicitly selected if they coexist with a base.
@@ -263,10 +278,16 @@ def context(params, user):
             raise ValidationError({"standard_id": "所选版本不适用当前客户/订单/模具。"})
     conflicts = conflict_items(product, orders, chosen)
     groups = list(groups_for(run, orders, product))
-    drafts = [g for g in groups if g.status == "DRAFT"]
-    preferred = drafts[0] if len(drafts) == 1 else next((g for g in groups if g.status == "GENERATED" and g.run_id == (run.pk if run else None)), None)
+    direct_ids = {o.pk for o in orders}
+    editable = groups
+    if direct_batch:
+        # Only resume a draft for exactly this set of orders. Overlapping
+        # drafts cannot be silently repurposed by a different selection.
+        editable = [g for g in groups if g.run_id is None and {o["id"] for o in g.snapshot.get("orders", [])} == direct_ids]
+    drafts = [g for g in editable if g.status == "DRAFT"]
+    preferred = drafts[0] if len(drafts) == 1 else next((g for g in editable if g.status == "GENERATED" and g.run_id == (run.pk if run else None)), None)
     if preferred is None:
-        preferred = next((g for g in groups if g.status == "GENERATED" and (not run or g.run_id is None)), None)
+        preferred = next((g for g in editable if g.status == "GENERATED" and (not run or g.run_id is None)), None)
     occupied = ranges_for(run)
     available = free_ranges(run.planned_mold_count, occupied) if run and is_open_run(run) else []
     missing = []
@@ -291,6 +312,7 @@ def context(params, user):
             "product": {"id": product.pk, "name": product.product_name, "specification": product.specification, "material": product.material, "customer_product_no": product.customer_product_no},
             "order_plan": not bool(run), "run_id": run.pk if run else None, "mold_id": run.mold_id if run else None,
             "order_ids": [o.pk for o in orders], "orders": [card_order(o, inspections) for o in orders],
+            "batch_order_quantity": sum(o.order_quantity for o in orders) if direct_batch else None,
             "runs": [{"id": r.pk, "segment_no": r.segment_no, "status": r.status, "status_display": r.get_status_display(), "station_id": r.station_id, "mold_id": r.mold_id, "planned_molds": r.planned_mold_count, "historical": not is_open_run(r), "ranges": ranges_for(r)} for r in runs],
             "suggested_molds": available[0][1] - available[0][0] + 1 if available else None,
             "available_ranges": available, "occupied_ranges": occupied,
@@ -336,12 +358,40 @@ def check_customer_inspections(orders, inspections):
         raise ValidationError({"order_ids": "翔邦订单客户代号、项目或类别限值不同／未确认，请分别备卡；不影响原生产任务。"})
 
 
+def check_direct_batch(orders, inspections):
+    customers = {order_customer_key(o) for o in orders}
+    if len(customers) != 1 or not next(iter(customers)):
+        raise ValidationError({"order_ids": "跨客户或客户身份不明，请分开制卡。"})
+    identities = {(s["customer_code"], s["project_no"]) for s in inspections.values()}
+    if inspections and (len(inspections) != len(orders) or len(identities) != 1 or any(not code for code, _ in identities)):
+        raise ValidationError({"order_ids": "客户代号或项目不一致／待确认，请分开制卡。"})
+    check_customer_inspections(orders, inspections)
+
+
+def batch_mold_estimate(data, orders):
+    from .services import integer
+    cavities = data.get("batch_effective_cavities")
+    raw_rate = data.get("batch_defect_rate")
+    if cavities is None and raw_rate is None:
+        return None
+    cavities = integer(cavities, "batch_effective_cavities", maximum=100000)
+    try:
+        rate = Decimal(str(raw_rate))
+        if not rate.is_finite() or not 0 <= rate <= 100 or rate != rate.quantize(Decimal("0.01")):
+            raise InvalidOperation
+    except (InvalidOperation, ValueError):
+        raise ValidationError({"batch_defect_rate": "请填写预估不良率 0–100%，最多两位小数；没有余量请明确填 0。"})
+    quantity = sum(o.order_quantity for o in orders)
+    if quantity <= 0:
+        raise ValidationError({"order_ids": "所选订单没有可计算的订购件数。"})
+    molds = int((quantity * (1 + rate / 100) / cavities).to_integral_value(rounding=ROUND_CEILING))
+    return {"order_quantity": quantity, "defect_rate": str(rate), "effective_cavities": cavities, "suggested_molds": molds}
+
+
 def build_plan(data, exclude=None):
     from . import services as s
     from .paper_material import paper_material
     product, run, orders, _ = resolve(data)
-    if not orders and data.get("order_ids"):
-        orders = list(QualityOrder.objects.filter(pk__in=data["order_ids"]).select_related("source_batch", "last_source_batch").order_by("id"))
     if not orders:
         raise ValidationError({"order_id": "请从明确的订单项次进入。"})
     if run and any(g.product_id != product.pk for g in CardGroup.objects.filter(run=run)):
@@ -358,15 +408,18 @@ def build_plan(data, exclude=None):
     standard = next((v for v in candidates if str(v.pk) == str(standard_id)), None)
     if standard_id and (not standard or standard.status not in ("ACTIVE", "DRAFT")):
         raise ValidationError({"standard_id": "标准已被替代或客户/订单/模具/机台不适用。"})
-    if run and set(data.get("order_ids", [])) - set(run_order_ids(run)):
-        raise ValidationError({"order_ids": "不能把任务外的订单并入实物范围。"})
     customers = {order_customer_key(o) for o in orders}
     if len(customers) != 1 or (len(orders) > 1 and None in customers):
         raise ValidationError({"order_ids": "跨客户/身份不明的订单不能合并制卡。"})
     if any(o.product_specification_id != product.pk for o in orders):
         raise ValidationError({"product_id": "共单必须是明确的同一产品档案。"})
-    check_customer_inspections(orders, inspections)
-    require_compatible_orders(product, orders, standard)
+    direct_batch = not run and len(orders) > 1
+    if direct_batch:
+        check_direct_batch(orders, inspections)
+    else:
+        check_customer_inspections(orders, inspections)
+    if standard or not direct_batch:
+        require_compatible_orders(product, orders, standard)
     occupied = ranges_for(run, exclude)
     # Old groups have no structured range; never guess their historical coverage.
     if run and CardGroup.objects.filter(run=run).exclude(pk=exclude).exclude(status="VOID").filter(range_start__isnull=True).exists():
@@ -374,6 +427,7 @@ def build_plan(data, exclude=None):
     available = free_ranges(run.planned_mold_count, occupied) if run else []
     start = s.integer(data.get("range_start") or (available[0][0] if available else 1), "range_start")
     planned = data.get("planned_molds")
+    estimate = batch_mold_estimate(data, orders) if direct_batch else None
     basis = "尚未确认本段计划"
     arranged = data.get("arranged_quantity")
     output = data.get("confirmed_effective_output")
@@ -385,6 +439,9 @@ def build_plan(data, exclude=None):
         basis = f"生产任务#{run.pk} · 第{run.segment_no}段 · 已确认计划{run.planned_mold_count}模"
     elif planned is not None:
         basis = "订单直接安排预计生产模数（人工明确填写，非欠交推算，不计实际产量）"
+    elif estimate:
+        planned = estimate["suggested_molds"]
+        basis = f"共 {estimate['order_quantity']:,} 件 × (1 + {estimate['defect_rate']}%) ÷ {estimate['effective_cavities']} 有效孔，向上取整＝{planned:,} 模（须确认，不计实际产量）"
     elif arranged is not None or output is not None:
         if arranged is not None:
             arranged = s.integer(arranged, "arranged_quantity")
@@ -417,9 +474,9 @@ def build_plan(data, exclude=None):
     material_fields = data.get("paper_material")
     plan["snapshot"]["paper_material"] = paper_material(product, run, material_fields, compact=True)
     plan["range_start"], plan["range_end"] = (start, end) if planned and run else (None, None)
-    plan["context_key"] = f"run:{run.pk}" if run else f"order:{orders[0].pk}"
+    plan["context_key"] = f"run:{run.pk}" if run else f"order:{orders[0].pk}" if not direct_batch else "orders:" + s.digest([o.pk for o in orders])
     plan["snapshot"].update({"preparation_v2": True, "range_start": plan["range_start"], "range_end": plan["range_end"],
-                            "plan_source": "RUN" if run else "ORDER_EXPLICIT" if data.get("planned_molds") is not None else "ARRANGEMENT_SUGGESTION",
+                            "plan_source": "RUN" if run else "ORDER_EXPLICIT" if data.get("planned_molds") is not None else "BATCH_ESTIMATE" if estimate else "ARRANGEMENT_SUGGESTION",
                             "append_confirmed": data.get("append_confirmed") is True,
                             "arrangement": arrangement, "preparation_notes": str(data.get("preparation_notes", ""))[:2000],
                             "decisions": deepcopy(data.get("decisions", {})),
@@ -437,13 +494,15 @@ def build_plan(data, exclude=None):
         merged = {**plan["snapshot"]["process_parameters"], **overrides}
         plan["snapshot"]["process_parameters"] = standard_metadata({"process_parameters": merged})["process_parameters"]
     plan["snapshot"]["process_overrides"] = deepcopy(overrides)
+    if estimate:
+        plan["snapshot"]["batch_estimate"] = estimate
     from .guidance import summary, temperature_plan
     plan["snapshot"]["temperature_plan"] = temperature_plan(data.get("temperature_plan", standard.snapshot.get("packaging", {}).get("temperature_plan") if standard else None))
     plan["snapshot"]["raw_process_reference"] = {"primary_curing": product.primary_curing, "secondary_curing": product.secondary_curing}
     plan["snapshot"]["guidance"] = summary(product, snapshot={**(standard.snapshot if standard else {}), "process_parameters": plan["snapshot"]["process_parameters"]},
                                            order_reference=common_order_reference(inspections))
     if not run and planned:
-        plan["snapshot"]["effective_cavities"] = output
+        plan["snapshot"]["effective_cavities"] = estimate["effective_cavities"] if estimate else s.integer(output, "confirmed_effective_output", nullable=True)
     return plan
 
 
@@ -477,6 +536,10 @@ def save_draft(data, user):
         if data.get("expected_revision") != group.revision:
             raise PreparationConflict({"detail": "另一位经手人已保存，请重新读取并比较后再改。", "current_revision": group.revision, "current_snapshot": group.snapshot, "updated_at": group.updated_at.isoformat(), "updated_by": group.updated_by_id})
     plan = build_plan(data, group.pk if group else None)
+    if group and group.run_id is None and plan["run"] is None and set(group.orders.values_list("id", flat=True)) != {o.pk for o in plan["orders"]}:
+        raise PreparationConflict("草稿的订单项次不同；请回到原草稿范围，不覆盖原订单。")
+    if group and groups_for(plan["run"], plan["orders"], product).exclude(pk=group.pk).filter(status="DRAFT").exists():
+        raise PreparationConflict("所选订单还有其他草稿，请先核对原准备，不能覆盖。")
     if not group:
         existing = groups_for(plan["run"], plan["orders"], product).filter(status="DRAFT").first()
         if existing:
@@ -513,7 +576,10 @@ def validate_generation(group):
     if len({order_customer_key(o) for o in orders}) != 1 or any(o.product_specification_id != group.product_id for o in orders):
         raise ValidationError({"order_ids": "生产段客户或产品身份不一致，不能共用实物卡。"})
     inspections = ci.get_order_snapshots(orders)
-    check_customer_inspections(orders, inspections)
+    if not group.run_id and len(orders) > 1:
+        check_direct_batch(orders, inspections)
+    else:
+        check_customer_inspections(orders, inspections)
     current_source = ci.card_payloads(orders, inspections)
     before_source = group.snapshot.get("customer_inspections", [])
     def source_key(refs):

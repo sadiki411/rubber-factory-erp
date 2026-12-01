@@ -2133,6 +2133,9 @@ def return_reship_context(case, *, lock=False):
         return result
     if case.status not in PENDING_RETURN_STATUSES:
         return {**result, "message": "这条退货当前不能再次出货，请核对是否已经再发、作废或报废。"}
+    from inventory.models import InventoryBatch
+    if InventoryBatch.objects.filter(source_return_case_id=case.pk, customer_only__gt="").exists():
+        return {**result, "message": "原退货包已经登记为限定客户库存，不能沿原订单再发；换新请用独立实物包。"}
     batch = case.shipment_batch
     if ShipmentSupplementDeliveryAdjustment.objects.filter(origin__batch=batch, unit_no=case.shipment_unit_no).exists():
         return {**result, "message": "该原包有不抵交付记录，实退可保留，但不能按旧订单直接再次出货；请核对补发事项。"}

@@ -226,6 +226,42 @@ def confirm_standard(data, user):
     if existing:
         return existing
     product = get_row(ProductSpecification, data.get("product_id"), "product_id")
+    if prep.enabled():
+        prep.lock_product(product)
+    else:
+        ProductSpecification.objects.select_for_update().get(pk=product.pk)
+    # Preparing a candidate may materialize new criterion rows. On an
+    # unchanged save, discard all of those writes without touching the old
+    # standard, its audit trail, or any frozen card.
+    with transaction.atomic():
+        result, reused = _save_standard(data, user, key, product)
+        if reused:
+            transaction.set_rollback(True)
+        return result
+
+
+def _criterion_signature(entry, include_id=True):
+    value = {k: v for k, v in entry.items() if k != "id" or include_id}
+    value.setdefault("follow_package", True)
+    for key in ("lower", "upper"):
+        if value.get(key) not in (None, "") and value.get("numeric"):
+            value[key] = Decimal(str(value[key]))
+    return value
+
+
+def _same_standard_snapshot(snapshot, prior, new_ids):
+    if {k: v for k, v in snapshot.items() if k != "criteria"} != {k: v for k, v in prior.items() if k != "criteria"}:
+        return False
+    old = prior.get("criteria", [])
+    current = snapshot.get("criteria", [])
+    return len(old) == len(current) and all(
+        _criterion_signature(a, a["id"] not in new_ids) == _criterion_signature(b, a["id"] not in new_ids)
+        for a, b in zip(current, old)
+    )
+
+
+def _save_standard(data, user, key, product):
+    from . import preparation as prep
     customer_reference = None
     if prep.enabled() and "customer_reference" in data:
         reference = data["customer_reference"]
@@ -249,8 +285,6 @@ def confirm_standard(data, user):
             actual, imported = getattr(product, field), identity.get(field)
             if actual and imported and normalized(actual) != normalized(imported):
                 raise ValidationError({"import_source": f"导入{field}与当前产品不符，请选择正确产品，不猜配。"})
-    # Lock the stable parent, including the first revision on PostgreSQL.
-    ProductSpecification.objects.select_for_update().get(pk=product.pk)
     source = required_text(data, "source")
     hardness = hardness_configuration(data)
     dimensions = integer(data.get("dimension_count"), "dimension_count", minimum=0, maximum=30, nullable=True)
@@ -346,6 +380,7 @@ def confirm_standard(data, user):
                     **{k: entry[k] for k in ("limit_mode", "upper_inclusive", "lower_inclusive") if k in entry}},
             )
             new_criteria.add(row.pk)
+            new_criteria.add(row.pk)
         numeric = entry.get("numeric", False)
         if numeric not in (True, False):
             raise ValidationError({"criteria": "numeric必须为布尔值。"})
@@ -365,7 +400,6 @@ def confirm_standard(data, user):
         criteria.append(row)
     if dimensions is not None and dimensions < sum(e["stage"] == "DIMENSION" and e["limit_mode"] != "NONE" and entry.get("follow_package", True) for e, entry in zip(snapshots, entries)):
         raise ValidationError({"dimension_count": "需要的尺寸项目数不能少于本次已确认的尺寸项目。"})
-    version = (StandardRevision.objects.filter(product=product).aggregate(v=Max("version"))["v"] or 0) + 1
     metadata = prep.standard_metadata(data) if prep.enabled() else {}
     if customer_reference:
         # Keep the applied product version traceable without treating any
@@ -410,14 +444,28 @@ def confirm_standard(data, user):
                 if row.pk in new_criteria:
                     row.raw_data = {**(row.raw_data or {}), "standard_import": provenance}
                     row.save(update_fields=["raw_data"])
+    scope = str(data.get("scope", ""))
+    snapshot = {"criteria": snapshots, "bake": bake, "hardness": hardness, "dimension_count": dimensions,
+                "appearance": [{"id": e.pk, "name": e.name} for e in selected], **metadata}
+    if prep.enabled():
+        previous = StandardRevision.objects.filter(product=product, mold=mold,
+            applicable_order_id=extra["applicable_order_id"], customer_key=extra["customer_key"],
+            status__in=("ACTIVE", "DRAFT"))
+        # Compare the active standard and the latest draft for its scope. Do
+        # not resurrect an older draft that would silently roll back new work.
+        for status in ("ACTIVE", "DRAFT"):
+            row = next((v for v in previous.filter(status=status).order_by("-version")
+                        if v.snapshot.get("applicability", {}) == metadata["applicability"]), None)
+            if (row and row.source == source and row.scope == scope and row.whole_mold == whole
+                    and row.source_kind == extra["source_kind"] and _same_standard_snapshot(snapshot, row.snapshot, new_criteria)):
+                return row, True
+    version = (StandardRevision.objects.filter(product=product).aggregate(v=Max("version"))["v"] or 0) + 1
     result = StandardRevision.objects.create(product=product, mold=mold, version=version, source=source, request_key=key, request_digest=digest(data),
-        scope=str(data.get("scope", "")), whole_mold=whole, created_by=user,
-        snapshot={"criteria": snapshots, "bake": bake, "hardness": hardness, "dimension_count": dimensions,
-                  "appearance": [{"id": e.pk, "name": e.name} for e in selected], **metadata}, **extra)
+        scope=scope, whole_mold=whole, created_by=user, snapshot=snapshot, **extra)
     result.criteria.set(criteria)
     result.appearance.set(selected)
     audit(result, "CONFIRM", user, {"source": source})
-    return result
+    return result, False
 
 
 def card_mold_plan(planned, per_card, custom=None):

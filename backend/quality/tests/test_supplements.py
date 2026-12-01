@@ -85,6 +85,35 @@ class SupplementTests(QualityTestMixin, TestCase):
                                                quality_employee_id=self.inspector.pk)
         self.assertEqual([(row["quantity"], row["inspection_quantity"]) for row in stats["records"]], [(100, None)])
 
+    def test_temporary_limit_and_inspector_correction_preserve_physical_and_return_facts(self):
+        result = self.ship(requested_quantity=100, quantity=100)
+        bid, issue = result["batch_id"], result["issue_id"]
+        self.ship(issue_id=issue, expected_packages=1, quantity=10)
+        self.ship(issue_id=issue, expected_packages=2, quantity=1, expected=400)
+        self.assertEqual(self.detail(bid)["delivery_info"], self.detail(bid)["shipment_no"])
+        claim = self.claim(bid, 60)
+        returned = self.physical_return(bid, expected_claimed=60, expected_allocations=[claim["allocation_id"]])
+        case = QualityReworkCase.objects.get(pk=returned["return_id"])
+        self.assertEqual(case.responsible_inspector_id, self.inspector.pk)
+        self.post(f"{bid}/inspectors/", expected=200, inspector_id=None, note="合成更正原出货人员")
+        case.refresh_from_db()
+        self.assertEqual(case.responsible_inspector_id, self.inspector.pk)
+        self.assertIsNone(self.detail(bid)["inspector_id"])
+        self.assertEqual((self.gross(), self.net()), (110, 0))
+        audit = ShipmentSupplementEvent.objects.get(action="INSPECTOR_EDIT")
+        self.assertEqual((audit.details["before"], audit.details["after"]), ([self.inspector.pk], []))
+
+    def test_weight_uses_exact_confirmed_default_and_capped_count_must_be_known(self):
+        from quality.models import ProductUnitWeight
+        day = timezone.localdate()
+        self.post(expected=400, shipment_date=day, kind="REQUEST", product_id=self.order.product_specification_id,
+                  reason="合成", method="WEIGHT", weight_kg="0.220", requested_quantity=100)
+        ProductUnitWeight.objects.create(product_specification_id=self.order.product_specification_id,
+            unit_weight_g="2.00000", measured_on=day, created_by=self.user)
+        result = self.post(shipment_date=day, kind="REQUEST", product_id=self.order.product_specification_id,
+                           reason="合成", method="WEIGHT", weight_kg="0.220", requested_quantity=100)
+        self.assertEqual(result["quantity"], 110)
+
     def normal_original(self):
         self.order.order_quantity = 100
         self.order.due_date = timezone.localdate()

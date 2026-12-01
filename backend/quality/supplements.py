@@ -28,6 +28,7 @@ from .services import (
     sync_order_status_from_delivery,
 )
 from .tracing import batch_ids_for_cards, shipment_card_sources
+from .unit_weights import latest_saved_product_unit_weight
 
 
 def enabled():
@@ -72,7 +73,7 @@ class CommandSerializer(serializers.Serializer):
     weight_kg = serializers.DecimalField(required=False, max_digits=14, decimal_places=3, min_value=Decimal("0.001"))
     unit_weight_g = serializers.DecimalField(required=False, max_digits=14, decimal_places=5, min_value=Decimal("0.00001"))
     method = serializers.ChoiceField(["COUNT", "WEIGHT"], required=False)
-    inspector_id = serializers.IntegerField(required=False, min_value=1)
+    inspector_id = serializers.IntegerField(required=False, min_value=1, allow_null=True)
     customer_card_no = serializers.CharField(required=False, max_length=150, allow_blank=True)
     reused_card_no = serializers.CharField(required=False, max_length=150, allow_blank=True)
     internal_card_id = serializers.UUIDField(required=False)
@@ -217,6 +218,13 @@ def _progress(issue):
             batches.filter(batch__lines__piece_quantity__isnull=True).count())
 
 
+def _check_requested_limit(requested, known_total, *, unknown=0):
+    if requested is not None and unknown:
+        failure("有客户要求量时，须先确认实发件数或成品单重，才能核对110%上限。")
+    if requested is not None and known_total * 10 > requested * 11:
+        failure(f"累计实发不能超过客户要求量的110%（最多 {requested * 11 // 10:,} 件）。")
+
+
 def _moved_out(issue):
     return not issue.shipments.exists() and ShipmentSupplementEvent.objects.filter(
         action="LINK_ISSUE", details__previous_issue_id=issue.pk,
@@ -256,16 +264,17 @@ def create_shipment(data, user, *, pending_only=False):
             if unit:
                 failure("实点件数不能用输入单重来代替。")
         elif method == "WEIGHT" and weight and qty is None:
+            if unit is None:
+                latest = latest_saved_product_unit_weight(product_specification_id=product.pk)
+                unit = latest.unit_weight_g if latest else None
             if unit:
                 qty = int((weight * 1000 / unit).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
                 if not 1 <= qty <= 100_000_000:
                     failure("由单重得到的件数超出有效范围，请核对。")
         else:
             failure("请选择实点件数或称重，并填写对应实发量。")
-        sent, _ = _progress(issue)
-        if issue.requested_quantity and qty is not None and sent + qty > issue.requested_quantity:
-            if not (can_reconcile(user) and data.get("overage_confirmed") and data.get("source_note")):
-                failure("已知件数超出要求量；请由有权限人员写明核对依据后继续。")
+        sent, unknown = _progress(issue)
+        _check_requested_limit(issue.requested_quantity, sent + (qty or 0), unknown=unknown + (qty is None))
         number = card_key(data.get("customer_card_no") or "")
         if number and (number.startswith(("ERPFC:", "FC-")) or "/FLOW-CARDS/" in number or len(number) > 150):
             failure("请填写本次客户新卡，内部卡须走生产来源。")
@@ -291,6 +300,10 @@ def create_shipment(data, user, *, pending_only=False):
             delivery_info=data.get("delivery_info", ""), inspector=inspector, unit_weight_g=unit,
             backfill_reason=data.get("backfill_reason", ""), created_by=user,
         )
+        if not batch.delivery_info:
+            # Internal delivery reference, not an assertion of a customer's paperwork.
+            batch.delivery_info = batch.shipment_no
+            batch.save(update_fields=["delivery_info", "updated_at"])
         QualityShipmentLine.objects.create(
             batch=batch, product_specification=product, specification_snapshot=product.specification,
             material_snapshot=product.material, piece_quantity=qty, net_weight_kg=weight, unit_weight_g_snapshot=unit,
@@ -452,6 +465,18 @@ def update_shipment(batch_id, action, data, user):
         batch, issue = supplement.batch, supplement.issue
         line = batch.lines.get()
         old_return = _return_case(batch)
+        if action == "INSPECTOR_EDIT":
+            if batch.status != QualityShipmentBatch.Status.CONFIRMED or "inspector_id" not in data or not data.get("note"):
+                failure("请在已确认出货选择品检员（或明确清空）并填写更正原因。")
+            person = row(QualityEmployee.objects.filter(is_active=True, role__in=["INSPECTOR", "BOTH"]),
+                         data["inspector_id"], "品检员") if data["inspector_id"] else None
+            before = list(batch.inspectors.values_list("pk", flat=True))
+            if batch.inspector_id and batch.inspector_id not in before:
+                before.append(batch.inspector_id)
+            batch.inspectors.set([person] if person else [])
+            batch.inspector = person
+            batch.save(update_fields=["inspector", "updated_at"])
+            return issue, batch, {"before": before, "after": [person.pk] if person else [], "note": data["note"]}
         if action == "RETURN":
             from orders.models import OrderStatusChange
             if old_return:
@@ -500,8 +525,7 @@ def update_shipment(batch_id, action, data, user):
             if line.piece_quantity is not None or not line.net_weight_kg or not qty or line.order_allocations.exists():
                 failure("只能核实尚无件数、未挂单且未退回的称重包。")
             sent, _ = _progress(issue)
-            if issue.requested_quantity and sent + qty > issue.requested_quantity and not data.get("overage_confirmed"):
-                failure("实点数量会超出补货要求量，请再次确认。")
+            _check_requested_limit(issue.requested_quantity, sent + qty)
             line.piece_quantity = qty
             line.save(update_fields=["piece_quantity", "updated_at"])
             return issue, batch, {"before": None, "quantity": qty, "note": data["note"]}
@@ -519,10 +543,9 @@ def update_shipment(batch_id, action, data, user):
                 failure("该包已有认领、来源或其他处理记录，不能改挂事项。")
             if data.get("expected_packages") != target.shipments.count():
                 failure("目标事项已变化，请重新核对。")
-            known, _ = _progress(target)
-            if target.requested_quantity and line.piece_quantity is not None and known + line.piece_quantity > target.requested_quantity:
-                if not data.get("overage_confirmed"):
-                    failure("可能超补或件数待核，请确认并填写依据。")
+            known, unknown = _progress(target)
+            _check_requested_limit(target.requested_quantity, known + (line.piece_quantity or 0),
+                                   unknown=unknown + (line.piece_quantity is None))
             supplement.issue = target
             supplement.save(update_fields=["issue"])
             batch.supplement_kind = target.kind
@@ -627,8 +650,17 @@ def update_issue(issue_id, data, user):
             failure("请填写核对依据。")
         if data.get("disputed_quantity") and not data.get("dispute_note"):
             failure("争议量须保留依据，不自动改变履约。")
-        fields = ("requested_quantity", "disputed_quantity", "dispute_note", "retest_note")
+        fields = ("requested_quantity", "disputed_quantity", "dispute_note", "retest_note", "customer_code", "project_no")
         before = {field: getattr(issue, field) for field in fields}
+        for field in ("customer_code", "project_no"):
+            if field not in data or data[field] == before[field]:
+                continue
+            if (issue.kind != QualityShipmentBatch.SupplementKind.REQUEST or before[field]
+                    or issue.shipments.filter(batch__lines__order_allocations__isnull=False).exists()):
+                failure("仅可为尚未认领的临时要货补录空白客户资料；不改已有归属或质量事项身份。")
+        if "requested_quantity" in data and data["requested_quantity"] != issue.requested_quantity:
+            sent, unknown = _progress(issue)
+            _check_requested_limit(data["requested_quantity"], sent, unknown=unknown)
         for field in fields:
             if field in data:
                 setattr(issue, field, data[field])
@@ -660,6 +692,7 @@ def item_data(supplement, *, history=False):
                            else "WEIGHT_CONVERTED"),
         "customer_card_no": supplement.customer_card_no, "reused_card_no": supplement.reused_card_no,
         "inspector": batch.inspector.name if batch.inspector_id else None,
+        "inspector_id": batch.inspector_id,
         "internal_card_id": supplement.internal_card_id, "backfill_reason": batch.backfill_reason,
         "unit_weight_g": line.unit_weight_g_snapshot, "recorded_by": batch.created_by_id,
         "delivery_info": batch.delivery_info, "source_note": supplement.source_note,

@@ -269,6 +269,10 @@ class GroupViewSet(ErrorsMixin, viewsets.GenericViewSet):
                 qs = qs.filter(**{key: value})
         if request.query_params.get("order_id"):
             qs = qs.filter(orders__id=s.integer(request.query_params["order_id"], "order_id", maximum=2147483647))
+        elif request.query_params.get("order_ids"):
+            from . import preparation as prep
+            _, _, orders, _ = prep.resolve(request.query_params)
+            qs = qs.filter(orders__in=orders)
         if request.query_params.get("q"):
             term = request.query_params["q"].strip()[:150]
             qs = qs.filter(Q(cards__card_no__icontains=term) | Q(orders__order_no__icontains=term) | Q(plan_basis__icontains=term) | Q(request_key=term))
@@ -515,7 +519,7 @@ class PrintViewSet(ErrorsMixin, viewsets.GenericViewSet):
         return page(self, request, rows, lambda o: {
             "id": o.pk, "order_no": o.order_no, "item_no": o.item_no, "status": o.get_status_display(),
             "due_date": o.due_date, "customer": o.customer_code or s.order_customer_key(o),
-            "has_cards": o.has_cards,
+            "has_cards": o.has_cards, "order_quantity": o.order_quantity, "order_status": o.status,
         })
 
     @action(detail=False, methods=["post"], url_path="order-plan")

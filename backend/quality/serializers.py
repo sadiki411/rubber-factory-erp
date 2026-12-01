@@ -2126,6 +2126,9 @@ class QualityReworkCaseSerializer(ValidatedModelSerializer):
             locked = QualityReworkCase.objects.select_for_update().get(pk=instance.pk)
             if (locked.origin == QualityReworkCase.Origin.CUSTOMER_RETURN
                     and validated_data.get("status") == QualityReworkCase.Status.CANCELLED):
+                from inventory.models import InventoryBatch
+                if InventoryBatch.objects.filter(source_return_case_id=locked.pk).exists():
+                    raise serializers.ValidationError({"detail": "这条实退已关联库存，不能直接取消退货。"})
                 from .supplements import validate_origin_return_cancellation
                 validate_origin_return_cancellation(locked)
             source_batch = locked.shipment_batch

@@ -57,6 +57,7 @@ export function FlowPreparationWorkspace({ data, refresh, lookup, settings, prin
   const [voiding,setVoiding] = useState<FlowCard[]>()
   const init = useRef('')
   const contextKey = `${data.product.id}:${data.run_id}:${data.order_ids.join(',')}`
+  const directBatch = !data.run_id && data.order_ids.length>1
   const hasIssued = group?.status==='GENERATED'||group?.status==='VOID'
   const cards = useQuery({queryKey:['prepared-cards',group?.id,group?.status,cardPage],queryFn:() => flowApi.cards(group!.id,cardPage),enabled:hasIssued})
   const pendingPrints = useQuery({queryKey:['flow-pending-prints',group?.id,printPage],queryFn:() => flowApi.pendingPrints(group!.id,printPage),enabled:group?.status==='GENERATED'&&Boolean(openPrint)})
@@ -75,10 +76,11 @@ export function FlowPreparationWorkspace({ data, refresh, lookup, settings, prin
     const s = data.standards.find((s) => s.id === (g?.snapshot.standard?.id || data.auto_standard_id))
     form.resetFields()
     const snapshot = g?.snapshot as (FlowGroup['snapshot'] & {decisions?: Record<string,number>;preparation_notes?:string;arrangement?:Record<string,unknown>}) | undefined
-    const isSuggestion=!data.run_id&&g?.snapshot.plan_source==='ARRANGEMENT_SUGGESTION'
+    const isSuggestion=!data.run_id&&['ARRANGEMENT_SUGGESTION','BATCH_ESTIMATE'].includes(g?.snapshot.plan_source||'')
     const planned = isSuggestion ? null : g?.planned_molds ?? data.suggested_molds
     const perCard = g?.molds_per_card ?? s?.snapshot.packaging?.molds_per_card ?? 100
     form.setFieldsValue({planned_molds:planned,card_molds:isSuggestion?[]:g?.snapshot.card_molds || splitPlannedMolds(planned,perCard),range_start:g?.range_start ?? data.available_ranges[0]?.[0],molds_per_card:perCard,standard_id:s?.id,whole_mold:g?.whole_mold&&g.whole_mold!=='UNKNOWN'?g.whole_mold:s?.whole_mold||'UNKNOWN',diagram_id:g?.snapshot.diagram_id,decisions:snapshot?.decisions || {},preparation_notes:snapshot?.preparation_notes,append_confirmed:snapshot?.append_confirmed===true,process_adjustments:Object.entries(g?.snapshot.process_overrides||{}).map(([name,value])=>({name,...value})),...snapshot?.arrangement})
+    if(snapshot?.batch_estimate) form.setFieldsValue({batch_effective_cavities:snapshot.batch_estimate.effective_cavities,batch_defect_rate:Number(snapshot.batch_estimate.defect_rate)})
     const saved = snapshot?.paper_material
     const defaults = data.paper_material_defaults
     form.setFieldsValue({paper_material: {
@@ -104,7 +106,7 @@ export function FlowPreparationWorkspace({ data, refresh, lookup, settings, prin
     }
   }
   const selectedContext = useQuery({queryKey:['selected-preparation-standard',contextKey,standardId],queryFn:async()=>{
-    const query=new URLSearchParams({product_id:String(data.product.id),standard_id:String(standardId),...(data.run_id?{run_id:String(data.run_id)}:{order_id:String(data.order_ids[0]),order_plan:'1'})})
+    const query=new URLSearchParams({product_id:String(data.product.id),standard_id:String(standardId),...(data.run_id?{run_id:String(data.run_id)}:{order_ids:data.order_ids.join(','),order_plan:'1'})})
     return await flowApi.context(query) as PreparationContext
   },enabled:Boolean(standardId&&standardId!==data.auto_standard_id&&group?.status!=='GENERATED')})
   const currentContext=standardId&&standardId!==data.auto_standard_id?selectedContext.data||data:data
@@ -172,7 +174,12 @@ export function FlowPreparationWorkspace({ data, refresh, lookup, settings, prin
       {selectedContext.isError && <Alert type="error" title="所选版本的来源核对读取失败，不视为没有差异" />}
       {!data.run_id && active.length>1 && <Select style={{width:'100%',marginBlock:12}} placeholder="多个生产段，请明确选择，不自动取最新" options={active.map((r)=>({value:r.id,label:`任务#${r.id} 第${r.segment_no}段 · 机台#${r.station_id||'未定'} · 模具#${r.mold_id||'未定'} · ${r.status_display} · ${r.planned_molds}模`}))} onChange={(id)=>{const next=new URLSearchParams(params);next.set('run_id',String(id));navigate(`?${next}`)}} />}
       {data.runs.some((r)=>r.historical) && <details><summary>历史任务（只追溯，不自动开始新生产）</summary>{data.runs.filter((r)=>r.historical).map((r)=><Typography.Paragraph key={r.id}>任务#{r.id} · {r.status_display} · 原计划{r.planned_molds}模 <Button href={`/production/records/${r.id}`}>查看原任务/卡</Button></Typography.Paragraph>)}<Button href="/production">确有续做：到生产页新增生产段并确认范围</Button></details>}
-      <Space wrap style={{marginBlock:12}}>{data.existing_groups.map((g)=><Button key={g.id} onClick={()=>applyGroup(g)}>{g.status==='GENERATED'?'查看 / 补打原卡':g.status==='VOID'?'查看已作废卡组':'继续上次准备'} {g.id.slice(0,8)} · {g.range_start?`${g.range_start}–${g.range_end}模`:'范围待核'}</Button>)}</Space>
+      <Space wrap style={{marginBlock:12}}>{data.existing_groups.map((g)=>{
+        const ids=g.snapshot.orders.map(o=>o.id).sort((a,b)=>a-b)
+        const otherDraft=g.status==='DRAFT'&&!data.run_id&&(g.run_id||ids.join(',')!==[...data.order_ids].sort((a,b)=>a-b).join(','))
+        const href=otherDraft?'/flow-cards?'+new URLSearchParams(g.run_id?{run_id:String(g.run_id)}:{order_ids:ids.join(','),order_plan:'1'}):undefined
+        return <Button key={g.id} href={href} onClick={href?undefined:()=>applyGroup(g)}>{g.status==='GENERATED'?'查看 / 补打原卡':g.status==='VOID'?'查看已作废卡组':otherDraft?'到原订单范围继续准备':'继续上次准备'} {g.id.slice(0,8)} · {g.range_start?`${g.range_start}–${g.range_end}模`:'范围待核'}</Button>
+      })}</Space>
       {Object.keys(data.raw_process_reference||{}).length>0 && <details><summary>完整产品参数（只读，条重单位g，不进入库存）</summary><Descriptions column={{xs:1,sm:2}} items={Object.entries(data.raw_process_reference||{}).map(([key,value])=>({key,label:({primary_curing:'一次加硫原文',secondary_curing:'二烤原文',total_cavities:'总孔',effective_cavities:'有效孔',actual_material_length:'实际料长',actual_cut_weight:'实际料重',large_strip_weight_g:'大条条重g',large_strip_count:'大条数量',small_strip_weight_g:'小条条重g',small_strip_count:'小条数量',forming_material_weight_g:'一模排料总重g'} as Record<string,string>)[key]||key,children:value==null||value===''?'未登记':String(value)}))} /></details>}
     </Card>
     {hasIssued&&group?<Card title={`原卡组 ${group.id.slice(0,8)} · ${group.planned_molds}模`}>
@@ -221,6 +228,17 @@ export function FlowPreparationWorkspace({ data, refresh, lookup, settings, prin
           <Button disabled={readOnly} onClick={()=>setProductEditor(true)}>编辑产品规格资料</Button>
         </Space>
       </Card>
+      {directBatch&&<Card size="small" title="按订单件数试算预计模数" style={{marginBottom:16}}>
+        <Typography.Paragraph>所选订单订购总量 {(data.batch_order_quantity??0).toLocaleString()} 件（不是剩余欠交）。输入本次有效孔数与预估不良率，先试算再采用；预计模数和尾卡仍可修改。</Typography.Paragraph>
+        <div className="flow-form-grid">
+          <Form.Item name="batch_effective_cavities" label="本次有效孔数（孔/模）"><InputNumber min={1} max={100000} precision={0} placeholder={data.raw_process_reference?.effective_cavities?`档案参考：${data.raw_process_reference.effective_cavities}`:'请按这次模具填写'} /></Form.Item>
+          <Form.Item name="batch_defect_rate" label="预估不良率（%）"><InputNumber min={0} max={100} precision={2} placeholder="没有余量填 0" /></Form.Item>
+        </div>
+        <Button loading={busy} disabled={addingAppearance} onClick={()=>void perform(async()=>{const body=await payload();if(body.batch_effective_cavities==null||body.batch_defect_rate==null)throw new Error('请填写有效孔数和预估不良率。');setPreview(await flowApi.preview({...body,planned_molds:undefined,card_molds:undefined}))})}>试算建议模数</Button>
+        {preview?.snapshot?.batch_estimate&&preview.planned_molds&&<Alert type="info" title={`建议 ${preview.planned_molds} 模`} description={preview.snapshot.plan_basis}
+          action={<Button disabled={disabled} onClick={()=>{form.setFieldsValue({planned_molds:preview.planned_molds,card_molds:preview.card_molds||splitPlannedMolds(preview.planned_molds,per)});setPreview(undefined);clearSamples()}}>采用此模数</Button>} />}
+      </Card>}
+      {directBatch&&!standard&&<Alert type="warning" title="没有适用的生效标准：可以试算、保存准备，暂不能正式发卡" />}
       <div className="flow-form-grid">
         <Form.Item name="standard_id" label="本次制卡采用的标准"><Select allowClear disabled={addingAppearance} options={standards.filter((s)=>s.status==='ACTIVE'||s.status==='DRAFT').map((s)=>({value:s.id,label:`${s.customer_key||'通用'} v${s.version} · ${STATE[s.status as keyof typeof STATE]} · ${s.source}`}))} onChange={(id)=>{const s=standards.find((s)=>s.id===id);if(s)form.setFieldsValue({whole_mold:s.whole_mold,molds_per_card:s.snapshot.packaging?.molds_per_card||100,card_molds:splitPlannedMolds(molds,s.snapshot.packaging?.molds_per_card||100),temperature_plan:s.snapshot.packaging?.temperature_plan||{mode:'PENDING'},appearance_ids:s.snapshot.appearance?.map(a=>a.id)})}} /></Form.Item>
         {data.run_id && <Form.Item name="range_start" label="本次起始模号"><InputNumber min={1} precision={0} /></Form.Item>}
@@ -239,7 +257,7 @@ export function FlowPreparationWorkspace({ data, refresh, lookup, settings, prin
         <Alert type={validPlan?'success':'warning'} title={!molds&&preview?.planned_molds?`试算 ${preview.planned_molds} 模 → ${preview.count} 张 · 尾卡 ${preview.tail_molds} 模（尚未采用）`:molds?`预计 ${molds} 模 · 已分配 ${total} 模 · 差额 ${molds-total} 模`:'尚未填写预计模数'} description={!molds&&preview?.card_molds?.length?`建议逐张分配：${preview.card_molds.join('、')} 模。采用后可逐张调整。`:'改尾数或其他卡后，请保持合计一致；也可用上方按钮把预计模数改为分卡合计。'} />
       </Card>
       {data.existing_groups.some(g=>g.status==='GENERATED'&&(!data.run_id||!g.run_id)) && <Form.Item name="append_confirmed" valuePropName="checked"><Checkbox>已核对原卡，这确实是另一批预计生产计划，不是重复打印</Checkbox></Form.Item>}
-      {!data.run_id && <details><summary>先保存明确安排建议（不创建生产任务，不用总孔代替有效孔）</summary><div className="flow-form-grid"><Form.Item name="arranged_quantity" label="本次明确安排件数（不是欠交）"><InputNumber min={1} precision={0} /></Form.Item><Form.Item name="confirmed_effective_output" label="经确认的每模有效产出"><InputNumber min={1} precision={0} /></Form.Item><Form.Item name="output_unit" label="有效产出单位"><Select allowClear options={[{value:'件/模',label:'件/模'}]} /></Form.Item><Form.Item name="output_basis" label="有效产出依据"><Input /></Form.Item></div><Form.Item name="effective_output_confirmed" valuePropName="checked"><Checkbox>已核对有效产出，未把总孔或定点数当成有效孔</Checkbox></Form.Item></details>}
+      {!data.run_id && !directBatch && <details><summary>先保存明确安排建议（不创建生产任务，不用总孔代替有效孔）</summary><div className="flow-form-grid"><Form.Item name="arranged_quantity" label="本次明确安排件数（不是欠交）"><InputNumber min={1} precision={0} /></Form.Item><Form.Item name="confirmed_effective_output" label="经确认的每模有效产出"><InputNumber min={1} precision={0} /></Form.Item><Form.Item name="output_unit" label="有效产出单位"><Select allowClear options={[{value:'件/模',label:'件/模'}]} /></Form.Item><Form.Item name="output_basis" label="有效产出依据"><Input /></Form.Item></div><Form.Item name="effective_output_confirmed" valuePropName="checked"><Checkbox>已核对有效产出，未把总孔或定点数当成有效孔</Checkbox></Form.Item></details>}
       <Form.Item name="preparation_notes" label="本次待准备说明（保存服务器，不回写母版）"><Input.TextArea maxLength={2000} /></Form.Item>
       <details><summary>填写或调整本次工艺（一次加硫、洒油等）</summary>
         <Typography.Paragraph>本次调整不回写产品标准。标准模温、二烤、硬度和尺寸请在 <Button type="link" size="small" onClick={()=>setEditor(true)}>详细工艺与检验标准</Button> 设置或查看。</Typography.Paragraph>

@@ -1,4 +1,4 @@
-const LOCATION_CODE_PATTERN = /^K\d{2}-L\d{2}-P\d{2}$/
+const LOCATION_CODE_PATTERN = /^(?:K10|K\d{2}-L\d{2}-P\d{2})$/
 export const INVENTORY_PUBLIC_ORIGIN = 'https://erp.qfylagent.org'
 
 export function normalizeInventoryLocationCode(rawValue: string | null | undefined) {

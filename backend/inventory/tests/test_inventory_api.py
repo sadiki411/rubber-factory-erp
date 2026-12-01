@@ -209,7 +209,7 @@ class InventoryApiTests(APITestCase):
         self.receipt(notes="内部备注", source_note="私人来源")
         anonymous = APIClient()
         url = f"/api/inventory/public/locations/{self.large.code}/"
-        with self.assertNumQueries(1):
+        with self.assertNumQueries(2):
             response = anonymous.get(url)
         self.assertEqual(response.status_code, 200)
         payload = response.json()

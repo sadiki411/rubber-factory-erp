@@ -440,6 +440,9 @@ export interface MaterialReceiptFilters {
 export const materialReceiptApi = {
   list: (filters: MaterialReceiptFilters = {}) => apiFetch<ApiList<MaterialReceipt> | MaterialReceipt[]>(`/api/orders/material-receipts/${queryString(filters)}`),
   detail: (id: number | string) => apiFetch<MaterialReceipt>(`/api/orders/material-receipts/${id}/`),
+  bulkLink: (receipt_ids: number[], order_id: number, apply: boolean, preview_token?: string) => apiFetch<{
+    order_no: string; item_no: string; count: number; already_linked: number; weight_kg: string; applied: boolean; preview_token?:string
+  }>('/api/orders/material-receipts/bulk-link/', { method: 'POST', body: JSON.stringify({receipt_ids, order_id, apply, preview_token}) }),
   create: (body: Partial<MaterialReceipt>) => apiFetch<MaterialReceipt>('/api/orders/material-receipts/', {
     method: 'POST', body: JSON.stringify(body),
   }),

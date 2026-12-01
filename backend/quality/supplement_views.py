@@ -89,7 +89,7 @@ class SupplementDetailView(APIView):
         _enabled()
         action = {"claim": "CLAIM", "unclaim": "UNCLAIM", "no-claim": "NO_CLAIM",
                   "reopen": "REOPEN", "return": "RETURN", "verify-quantity": "VERIFY_QUANTITY",
-                  "link-issue": "LINK_ISSUE"}.get(operation)
+                  "link-issue": "LINK_ISSUE", "inspectors": "INSPECTOR_EDIT"}.get(operation)
         if not action:
             raise NotFound("无此操作。")
         return Response(service.update_shipment(pk, action, _payload(request), request.user))

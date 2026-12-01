@@ -39,3 +39,16 @@ it('selects explicit items and sends only existing selected card ids with A5',as
   expect(screen.getByRole('checkbox',{name:/SYNTH-A\/01 · 第 1\/1 批/})).toBeInTheDocument()
   expect(flowApi.printResult).not.toHaveBeenCalled()
 })
+
+it('passes orders without cards to planning instead of sending them to print',async()=>{
+  vi.clearAllMocks()
+  const onPrepare=vi.fn()
+  vi.mocked(flowApi.printOrderOptions).mockResolvedValue({count:2,results:selected.map((row,i)=>({...row,
+    has_cards:false,order_status:'OPEN',order_quantity:100+i}))})
+  render(<QueryClientProvider client={new QueryClient()}><App><FlowBatchPrintWorkspace specification="SYNTH-DN125" material="SYNTH-E6514" readOnly={false} initialPrepare onPrepare={onPrepare}/></App></QueryClientProvider>)
+  fireEvent.click(await screen.findByRole('button',{name:'全选本页进行中订单'}))
+  expect(screen.getByText('订购件数合计 201 件')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button',{name:'带入所选订单'}))
+  expect(onPrepare).toHaveBeenCalledWith([1,2])
+  expect(flowApi.printOrderPlan).not.toHaveBeenCalled()
+})

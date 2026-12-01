@@ -471,6 +471,34 @@ class BusinessApiTests(APITestCase):
             405,
         )
 
+    def test_bulk_link_101_receipts_preserves_source_and_rejects_stale_preview(self):
+        order = QualityOrder.objects.create(order_no="SYNTH-BULK", item_no="5", specification="SYNTH-S",
+            material="SYNTH-M", order_quantity=500, created_by=self.user)
+        receipts = MaterialReceipt.objects.bulk_create([
+            MaterialReceipt(order_no=order.order_no, specification=order.specification, material=order.material,
+                            weight_kg=Decimal("1.025"), batch_no=f"SYNTH-LOT-{n}")
+            for n in range(101)
+        ])
+        ids = [r.pk for r in receipts]
+        url = "/api/orders/material-receipts/bulk-link/"
+        body = {"order_id": order.pk, "receipt_ids": ids}
+        preview = self.client.post(url, body, format="json")
+        self.assertEqual(preview.status_code, 200, preview.content)
+        self.assertEqual(preview.json()["weight_kg"], "103.525")
+        self.assertEqual(MaterialReceipt.objects.filter(order=order).count(), 0)
+        MaterialReceipt.objects.filter(pk=ids[-1]).update(weight_kg=Decimal("2.025"))
+        stale = self.client.post(url, {**body, "apply": True, "preview_token": preview.json()["preview_token"]}, format="json")
+        self.assertEqual(stale.status_code, 409, stale.content)
+        self.assertEqual(MaterialReceipt.objects.filter(order=order).count(), 0)
+        preview = self.client.post(url, body, format="json")
+        command = {**body, "apply": True, "preview_token": preview.json()["preview_token"]}
+        applied = self.client.post(url, command, format="json")
+        self.assertEqual(applied.status_code, 200, applied.content)
+        self.assertEqual((applied.json()["count"], applied.json()["weight_kg"]), (101, "104.525"))
+        self.assertEqual(MaterialReceipt.objects.filter(order=order, item_no="").count(), 101)
+        self.assertEqual(self.client.post(url, command, format="json").json()["already_linked"], 101)
+        self.assertEqual(BusinessRecordRevision.objects.filter(record_type="MATERIAL_RECEIPT", record_id__in=ids).count(), 101)
+
     def test_material_receipt_can_link_order_and_is_audited(self):
         order = QualityOrder.objects.create(
             order_no="MAT-100",

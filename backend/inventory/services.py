@@ -139,12 +139,17 @@ def create_inventory_receipt(data, *, created_by):
     location = InventoryLocation.objects.select_for_update().get(pk=data["location_id"])
     if not location.is_active:
         raise ValueError("目标库位已停用。")
+    if location.code == "K10" and not data.get("source_return_case_id"):
+        raise ValueError("K10 专用于已核对的客户实退，请使用退货分批入库。")
     container_type = data["container_type"]
     if container_type == InventoryContainer.ContainerType.BASKET and not location.allows_basket:
         raise ValueError("小货架固定为袋位，不允许放筐。")
     if container_type == InventoryContainer.ContainerType.BAG and not location.allows_bag:
         raise ValueError("该库位不允许放袋。")
-    if InventoryContainer.objects.filter(location=location, status=InventoryContainer.Status.ACTIVE).exists():
+    if (
+        not location.allows_multiple_containers
+        and InventoryContainer.objects.filter(location=location, status=InventoryContainer.Status.ACTIVE).exists()
+    ):
         raise ValueError("目标库位已经有在用容器。")
     product, entered_unit_weight_g = _product_from_payload(data)
     received_on = data.get("received_on") or timezone.localdate()
@@ -163,6 +168,8 @@ def create_inventory_receipt(data, *, created_by):
         received_on=received_on,
         source_type=data.get("source_type") or InventoryBatch.SourceType.MANUAL,
         source_note=str(data.get("source_note") or "").strip(),
+        source_return_case_id=data.get("source_return_case_id"),
+        customer_only=data.get("customer_only", ""),
         quality_status=data.get("quality_status") or InventoryBatch.QualityStatus.WAITING,
         inspector_id=data.get("inspector_id"),
         inspected_on=data.get("inspected_on"),
@@ -184,7 +191,7 @@ def create_inventory_receipt(data, *, created_by):
         container=container,
         quantity=container.quantity,
         to_location=location,
-        reason="库存直接入库",
+        reason="客户实退批次入库（不再次回冲）" if batch.source_return_case_id else "库存直接入库",
         created_by=created_by,
     )
     return container
@@ -221,6 +228,8 @@ def top_up_inventory_container(container_id, data, *, created_by):
 
     container = InventoryContainer.objects.select_for_update().select_related("batch__product", "location").get(pk=container_id)
     batch = InventoryBatch.objects.select_for_update().select_related("product").get(pk=container.batch_id)
+    if batch.source_return_case_id:
+        raise ValueError("此容器对应独立退货批次，其他货物请单独登记入库。")
     if container.status != InventoryContainer.Status.ACTIVE or container.quantity <= 0 or not container.location_id:
         raise ValueError("只能给当前在库的筐或袋追加入库；已空、已关闭的容器请重新办理直接入库。")
     if not container.location.is_active or not batch.product.is_active:
@@ -379,13 +388,20 @@ def move_inventory_container(container, target_location, *, created_by, reason="
         raise ValueError("已空或已关闭的容器不能移库。")
     if not target_location.is_active:
         raise ValueError("目标库位已停用。")
+    if target_location.code == "K10" and (not container.batch.source_return_case_id or target_location.inventory_containers.exclude(
+        batch__product_id=container.batch.product_id, batch__customer_only__iexact=container.batch.customer_only,
+    ).exists()):
+        raise ValueError("K10 只能放同一产品和限定客户的独立退货批次。")
     if container.location_id == target_location.pk:
         raise ValueError("目标库位与当前位置相同。")
     if container.container_type == InventoryContainer.ContainerType.BASKET and not target_location.allows_basket:
         raise ValueError("目标库位不允许放筐。")
     if container.container_type == InventoryContainer.ContainerType.BAG and not target_location.allows_bag:
         raise ValueError("目标库位不允许放袋。")
-    if InventoryContainer.objects.filter(location=target_location, status=InventoryContainer.Status.ACTIVE).exclude(pk=container.pk).exists():
+    if (
+        not target_location.allows_multiple_containers
+        and InventoryContainer.objects.filter(location=target_location, status=InventoryContainer.Status.ACTIVE).exclude(pk=container.pk).exists()
+    ):
         raise ValueError("目标库位已经有在用容器。")
     previous = container.location
     container.location = target_location
