@@ -49,7 +49,6 @@ export function ProductStandardEditor({data,open,close,changed,initialTab='quali
   const {message} = App.useApp()
   const readOnly=useReadOnly()
   const write = !readOnly&&data.can_maintain_standard && data.write_enabled
-  const sourceHasHardness=adopt?.selection?.main.some(r=>r.key==='HD')===true
   const markChanged = () => {setSaved(undefined);setEdited(true)}
   const bringCriterion = (c:PreparationSource) => {
     const stage=sourceStages[c.id]||c.stage
@@ -140,18 +139,18 @@ export function ProductStandardEditor({data,open,close,changed,initialTab='quali
     {!write&&<Alert type="warning" title="当前只读，不能修改产品标准" />}
     {error&&<Alert type="error" title="未完成保存，请核对" description={error} />}
     {!adopt&&data.standards.length>0&&<Space wrap style={{marginBlock:12}}><Typography.Text>已有版本：</Typography.Text><Select style={{minWidth:180,maxWidth:'100%'}} value={versionId} options={data.standards.map(s=>({value:s.id,label:`v${s.version} · ${{ACTIVE:'生效',DRAFT:'草稿',SUPERSEDED:'已替代',LEGACY:'旧记录待核'}[s.status]||s.status} · ${s.source}`}))} onChange={id=>{setVersionId(id);form.resetFields();form.setFieldsValue(valuesFor(data.standards.find(s=>s.id===id)));setSaved(undefined);setEdited(false)}} /></Space>}
-    {adopt&&<Alert type="success" title={`已带入本单翔邦原表 · 客户 ${adopt.customer_code}`} description="检验以 6001 为准；2001 补缺只留产品资料。模温、加硫和二烤条件一并带入。" />}
+    {adopt&&<Alert type="success" title={`已带入本单翔邦原表 · 客户 ${adopt.customer_code}`} description="2001 成型、6001 成品检验分开；二烤后硬度取 6001。原表的模温、加硫和二烤条件一并带入。" />}
     <Form form={form} layout="vertical" disabled={!write} initialValues={adoptedValues} onValuesChange={change=>{
       markChanged()
       if(adopt&&change.bake?.state) form.setFieldValue('criteria',adoptedInspectionEntries(adopt,form.getFieldValue('criteria')||[],change.bake.state))
     }}>
       <Tabs activeKey={tab} onChange={setTab} renderTabBar={()=> <div role="tablist" aria-label="产品标准分区" style={{marginBlock:12}}><Space wrap>{STANDARD_TABS.filter(({key})=>!adopt||key!=='import').map(({key,label})=><Button key={key} role="tab" aria-selected={tab===key} type={tab===key?'primary':'default'} onClick={()=>setTab(key)}>{label}</Button>)}</Space></div>} items={[
         {key:'quality',label:'硬度与尺寸',children:<>
-          <Typography.Paragraph type="secondary">{sourceHasHardness?'成型后硬度和适用的二烤后硬度使用同一条 6001 / HD。原表未明确的量表、测法不代填。':'原文件只给一边时，只填对应的下限或上限；空白不按 0 算。'} 尺寸可单独选择是否印到卡上。</Typography.Paragraph>
+          <Typography.Paragraph type="secondary">{adopt?'两阶段按原表印卡，完整项目见「来源与适用范围」。原表没提供的限值、量表或测法不代填。':'原文件只给一边时，只填对应的下限或上限；空白不按 0 算。尺寸可单独选择是否印到卡上。'}</Typography.Paragraph>
           <Form.List name="criteria">{(fields,{add,remove})=><>{fields.map(field=>{
             const criterion:DraftCriterion|undefined=form.getFieldValue(['criteria',field.name])
             const locked=Boolean(criterion?.customer_item)
-            return <Card key={field.key} size="small" className="product-standard-field-card" title={<Form.Item noStyle shouldUpdate>{()=>inspectionItemLabel(factoryItemLabel(form.getFieldValue(['criteria',field.name,'name'])||`项目${field.name+1}`,form.getFieldValue(['criteria',field.name,'stage'])||''))}</Form.Item>} extra={locked?'6001 原表':<Button size="small" onClick={()=>remove(field.name)}>移除本版项目</Button>}>
+            return <Card key={field.key} size="small" className="product-standard-field-card" title={<Form.Item noStyle shouldUpdate>{()=>inspectionItemLabel(factoryItemLabel(form.getFieldValue(['criteria',field.name,'name'])||`项目${field.name+1}`,form.getFieldValue(['criteria',field.name,'stage'])||''))}</Form.Item>} extra={locked?`${criterion?.provenance?.category || '翔邦'} 原表`:<Button size="small" onClick={()=>remove(field.name)}>移除本版项目</Button>}>
             <Form.Item name={[field.name,'criterion_id']} hidden><InputNumber /></Form.Item>
             <div className="flow-form-grid">
               <Form.Item name={[field.name,'name']} label="项目名称" rules={[{required:true}]}><Input readOnly={locked} placeholder="线径 / 内径 / 硬度" /></Form.Item>
@@ -160,9 +159,9 @@ export function ProductStandardEditor({data,open,close,changed,initialTab='quali
               <Form.Item name={[field.name,'upper']} label="上限"><Input readOnly={locked} inputMode="decimal" placeholder="没有上限可留空" /></Form.Item>
               <Form.Item name={[field.name,'unit']} label="单位 / 硬度量表"><Input readOnly={locked} placeholder="mm、Shore A等，以依据为准" /></Form.Item>
             </div>
-            <Form.Item name={[field.name,'follow_package']} valuePropName="checked"><Checkbox disabled={criterion?.customer_item==='HD'}>印到流转卡（取消后只留标准资料）</Checkbox></Form.Item>
+            <Form.Item name={[field.name,'follow_package']} valuePropName="checked"><Checkbox disabled={locked}>{locked?'按本单原表印到流转卡':'印到流转卡（取消后只留标准资料）'}</Checkbox></Form.Item>
             <Form.Item noStyle shouldUpdate>{()=>{const p=form.getFieldValue(['criteria',field.name,'provenance']);return p?<Typography.Paragraph type="secondary">原文：{String(p.raw_text||'未提供')} · {String(p.file||'')} / {String(p.sheet||'')} 第{String(p.row||'未登记')}行</Typography.Paragraph>:null}}</Form.Item>
-          </Card>})}<Space wrap><Button onClick={()=>add(emptyCriterion('线径','DIMENSION'))}>增加线径 / 尺寸要求</Button>{!sourceHasHardness&&<><Button onClick={()=>add(emptyCriterion('成型硬度','MOLDING_HARDNESS'))}>增加成型硬度</Button><Button onClick={()=>add(emptyCriterion('烤后硬度','BAKED_HARDNESS'))}>增加烤后硬度</Button></>}</Space></>}</Form.List>
+          </Card>})}{!adopt&&<Space wrap><Button onClick={()=>add(emptyCriterion('线径','DIMENSION'))}>增加线径 / 尺寸要求</Button><Button onClick={()=>add(emptyCriterion('成型硬度','MOLDING_HARDNESS'))}>增加成型硬度</Button><Button onClick={()=>add(emptyCriterion('烤后硬度','BAKED_HARDNESS'))}>增加烤后硬度</Button></Space>}</>}</Form.List>
         </>},
         {key:'process',label:'工艺与二烤',children:<ProductProcessFields lockBakeState={['REFERENCE','NOT_REQUIRED'].includes(adopt?.reference.secondary.state||'')} />},
         {key:'source',label:'来源与适用范围',children:<>

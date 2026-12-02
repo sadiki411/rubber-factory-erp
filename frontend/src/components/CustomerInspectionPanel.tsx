@@ -1,7 +1,7 @@
 import { Alert, App, Button, Card, Collapse, Descriptions, Empty, Grid, Select, Space, Spin, Tag, Typography } from 'antd'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import { conditionText, customerInspectionApi, type CustomerInspection, type CustomerInspectionGroup, type CustomerInspectionSelection } from '../customerInspection'
+import { conditionText, customerInspectionApi, inspectionCategoryLabel, type CustomerInspection, type CustomerInspectionGroup, type CustomerInspectionSelection } from '../customerInspection'
 import { inspectionItemLabel } from '../inspectionItemLabel'
 
 const STATE: Record<string, string> = { PENDING: '原表待核对', CONFLICT: '来源有冲突', CONFIRMED: '来源内容已核对', INHERITED: '沿用已确认版，本单未附检验表', MISSING: '本单未附检验表', CURRENT: '现行核对版', HISTORICAL: '历史已核对版' }
@@ -9,7 +9,7 @@ const STATE: Record<string, string> = { PENDING: '原表待核对', CONFLICT: '�
 export function CustomerInspectionGroups({ groups }: { groups: CustomerInspectionGroup[] }) {
   const { sm } = Grid.useBreakpoint()
   return <Collapse items={groups.map((g, i) => ({
-    key: String(i), label: `客户 ${g.customer_code || '待核'} · 类别 ${g.category || '待核'} · ${g.version || '版号待核'} · ${g.rows.length} 项`,
+    key: String(i), label: `客户 ${g.customer_code || '待核'} · 类别 ${inspectionCategoryLabel(g.category) || '待核'} · ${g.version || '版号未提供'} · ${g.rows.length} 项`,
     children: <><Typography.Paragraph type="secondary">项目号：{g.project_no || '待核'}。类别保留原码，括注供读表参考，测点和量法以翔邦图纸为准。</Typography.Paragraph>
       <Descriptions size="small" layout={sm ? 'horizontal' : 'vertical'} column={1} items={g.rows.map((row, index) => ({
         key: index, label: <span style={{ overflowWrap: 'anywhere' }}>{inspectionItemLabel(row.item)}</span>, children: <div><div>下限 {row.lower === '' ? '未提供' : row.lower} · 上限 {row.upper === '' ? '未提供' : row.upper} · {row.unit || '单位未提供'}</div>
@@ -20,16 +20,12 @@ export function CustomerInspectionGroups({ groups }: { groups: CustomerInspectio
 
 export function CustomerInspectionSelectionView({selection}: {selection: CustomerInspectionSelection}) {
   return <>
-    <details><summary>6001 主标准（{selection.main.length} 项）</summary>
-      {!selection.main.length&&<Typography.Paragraph type="secondary">未找到可采用的 6001 行；不使用 2001 替代判定。</Typography.Paragraph>}
-      {selection.main.map(r=><Typography.Paragraph key={r.key} style={{overflowWrap:'anywhere'}}>{inspectionItemLabel(r.item)}：{r.lower||'—'} ～ {r.upper||'—'} {r.unit} · {r.version} · {r.sheet} 第 {r.row??'—'} 行</Typography.Paragraph>)}
-      {selection.problems.map(p=><Typography.Paragraph type="warning" key={p}>{p}</Typography.Paragraph>)}
-    </details>
-    <details><summary>2001 补缺参考（{selection.supplements.length} 项，不参与判定）</summary>
-      {selection.supplements.map(r=><Typography.Paragraph key={r.key} style={{overflowWrap:'anywhere'}}>{inspectionItemLabel(r.item)}：{r.lower||'—'} ～ {r.upper||'—'} {r.unit} · {r.version} · {r.sheet} 第 {r.row??'—'} 行</Typography.Paragraph>)}
-      {selection.warnings.map(p=><Typography.Paragraph type="warning" key={p}>{p}</Typography.Paragraph>)}
-      {!selection.supplements.length&&!selection.warnings.length&&<Typography.Paragraph type="secondary">无只在 2001 中提供的项目。</Typography.Paragraph>}
-    </details>
+    {([["2001 成型",selection.molding], ["6001 成品检验",selection.finished]] as const).map(([label,rows])=><details key={label}>
+      <summary>{label}（{rows?.length || 0} 项）</summary>
+      {!rows?.length&&<Typography.Paragraph type="secondary">原表未提供可采用的限值，不以另一类别补齐。</Typography.Paragraph>}
+      {rows?.map(r=><Typography.Paragraph key={r.key} style={{overflowWrap:'anywhere'}}>{inspectionItemLabel(r.item)}：{r.lower||'—'} ～ {r.upper||'—'} {r.unit} · {r.version || '版号未提供'} · {r.sheet} 第 {r.row??'—'} 行</Typography.Paragraph>)}
+    </details>)}
+    {!!selection.problems.length&&<Alert type="warning" title="原表限值待核对" description={selection.problems.join('；')} />}
   </>
 }
 
@@ -72,7 +68,7 @@ export function OrderCustomerInspectionPanel({ orderId, compact = false, onAdopt
     {data.groups.length ? <>{data.selection&&<CustomerInspectionSelectionView selection={data.selection} />}<CustomerInspectionGroups groups={data.groups} /></> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="本单没有原始检验表，不按产品猜客户" />}
     {data.can_review && data.adoption_key && ['CONFIRMED','INHERITED'].includes(data.status) && <Space wrap style={{marginTop:8}}>
       <Button type="primary" {...(onAdopt ? {onClick:()=>onAdopt(data)} : {href:`/flow-cards?order_id=${orderId}&order_plan=1&adopt_standard=1`})}>带入本单制卡标准</Button>
-      <Typography.Text type="secondary">本单采用 6001；需二烤时，成型后和二烤后共用 6001 的硬度限值。</Typography.Text>
+      <Typography.Text type="secondary">成型按 2001，成品检验按 6001；需二烤时，烤后硬度按 6001。不跨类别补值。</Typography.Text>
     </Space>}
     {data.can_review && data.status === 'PENDING' && data.digest && (confirming ?
       <Alert type="info" title="核对无误后，相同客户、项目、类别、版本及限值的订单可复用；不会改变现场测项。"

@@ -9,6 +9,7 @@ import { PurchaseImageImport } from './PurchaseImageImport'
 import { CutLengthReminder } from './CutLengthReminder'
 import { ImportMoldCheck } from './ImportMoldCheck'
 import { inspectionImportSummary, inspectionItemLabel } from '../inspectionItemLabel'
+import { inspectionCategoryLabel } from '../customerInspection'
 
 interface Props {
   open: boolean
@@ -226,7 +227,12 @@ function BusinessImportDrawerForm({ open, context = 'orders', onClose }: Props) 
     { title: '项次', dataIndex: 'item_no', width: 85, render: (value) => value || '-' },
     { title: '规格', dataIndex: 'specification', width: 180, render: (value) => value || '-' },
     { title: '材质', dataIndex: 'material', width: 130, render: (value) => value || '-' },
-    { title: '客户代号 / 检验', width: 180, render: (_, row) => row.record_type === 'ORDER' ? (row.customer_code || '—') : row.record_type === 'INSPECTION_CRITERION' ? `${row.customer_code || '待核'} · ${row.inspection_category || '类别待核'} / ${row.inspection_version || '版本待核'}` : '—' },
+    { title: '客户代号 / 检验', width: 215, render: (_, row) => {
+      if (row.record_type === 'ORDER') return row.customer_code || '—'
+      if (row.record_type !== 'INSPECTION_CRITERION') return '—'
+      const category = String(row.inspection_category || '')
+      return `${row.customer_code || '待核'} · ${(preview?.source_type === 'FACTORY_WORK_CONTACT' ? inspectionCategoryLabel(category) : category) || '类别待核'} / ${row.inspection_version || '版号未提供'}`
+    } },
     { title: '识别摘要', dataIndex: 'summary', width: 280, render: (value, row) => row.record_type === 'INSPECTION_CRITERION' ? inspectionImportSummary(row) : value || '-' },
     { title: '拟变更字段（原值 → 新值）', dataIndex: 'changes', width: 360, render: renderChanges },
     { title: '校验', dataIndex: 'valid', fixed: 'right', width: 80, render: (value) => <Tag color={value === false ? 'error' : 'success'}>{value === false ? '失败' : '通过'}</Tag> },

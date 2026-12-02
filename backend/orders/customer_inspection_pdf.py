@@ -10,6 +10,7 @@ from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate, Space
 
 from erp.inspection_labels import inspection_item_label
 from flowcards.pdf import font_name
+from .customer_inspection import STAGE_SELECTION_POLICY
 
 
 def condition_text(label, data):
@@ -59,7 +60,9 @@ def render(payloads):
             line(f"订单/项次：{payload['order_no']} / {payload['item_no']}    客户：{payload['customer_code'] or '待核'}"),
             line(f"规格 / 材质：{payload['specification']} / {payload['material']}    项目号：{payload['project_no'] or '待核'}"),
             line(f"来源：{payload['source']}　协力商：{payload['supplier'] or '未提供'}　状态：{labels.get(payload['status'], '待核')}"),
-            line("原样保留各类别，不指定代加工检验工序，不作为本批检验结论或放行依据。"),
+            line("2001：成型；6001：成品检验。两类限值不互相替代，本页不代表已检验或放行。"
+                 if payload.get("selection", {}).get("policy") == STAGE_SELECTION_POLICY else
+                 "原样保留各类别，不指定代加工检验工序，不作为本批检验结论或放行依据。"),
             line("中文括注用于读表，测点和量法以翔邦确认的图纸为准。"),
         ]
         ref = payload.get("reference", {})

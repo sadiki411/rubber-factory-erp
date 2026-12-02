@@ -1,6 +1,7 @@
 from datetime import date
 from io import BytesIO
 import tempfile
+from copy import deepcopy
 from unittest.mock import patch
 import uuid
 
@@ -32,7 +33,7 @@ class CustomerInspectionTests(APITestCase):
         self.user = get_user_model().objects.create_user(username="xiangbang-synthetic")
         self.client.force_authenticate(self.user)
 
-    def order(self, no="CI-1", customer="J", high=65, project="XP-1", include=True, day=2, bake=False, extra=()):
+    def order(self, no="CI-1", customer="J", high=65, project="XP-1", include=True, day=2, bake=False, extra=(), categories=("2001", "6001")):
         book = load_workbook(BytesIO(fixtures.factory_workbook(
             order_no=no, project_no=project, include_criteria=include, issued_on=date(2026, 8, day),
             primary_curing="时间160-180min 温度175-180℃",
@@ -41,9 +42,11 @@ class CustomerInspectionTests(APITestCase):
         if include:
             sheet = book.worksheets[1]
             sheet.delete_rows(3)
-            sheet.append([no, 1, project, customer, "6001", "F02", "HD", 61, 69, "度"])
-            sheet.append([no, 1, project, customer, "2001", "F02", "HD", 61, high, "度"])
-            sheet.append([no, 1, project, customer, "2001", "F02", "FLASH", 0, .24, "mm"])
+            if "6001" in categories:
+                sheet.append([no, 1, project, customer, "6001", "F02", "HD", 61, 69, "度"])
+            if "2001" in categories:
+                sheet.append([no, 1, project, customer, "2001", "F02", "HD", 61, high, "度"])
+                sheet.append([no, 1, project, customer, "2001", "F02", "FLASH", 0, .24, "mm"])
             for category, item, lower, upper, unit in extra:
                 sheet.append([no, 1, project, customer, category, "F02", item, lower, upper, unit])
             book.move_sheet(sheet, -1)
@@ -116,11 +119,11 @@ class CustomerInspectionTests(APITestCase):
                                       "primary_curing_time":{"lower":"160","upper":"180","unit":"s","state":"CONFIRMED"}},
                 "packaging":{"simple_entry":True}, "bake":{"state":"NOT_APPLICABLE"}, "criteria":[], **patch}
 
-    def test_adopt_reuses_imported_6001_row_without_bake_or_history_changes(self):
+    def test_adopt_reuses_imported_2001_without_bake_and_prints_finished_hardness(self):
         order, _, _ = self.order()
         data = self.read(order)
         self.grant()
-        raw = ProductInspectionCriterion.objects.get(order=order, inspection_item="HD", category="6001")
+        raw = ProductInspectionCriterion.objects.get(order=order, inspection_item="HD", category="2001")
         original_raw = raw.raw_data.copy()
         count = ProductInspectionCriterion.objects.count()
         body = self.adoption_body(order, data)
@@ -131,12 +134,12 @@ class CustomerInspectionTests(APITestCase):
         self.assertEqual(resp.status_code, 201, resp.data)
         standard_id = resp.data["id"]
         criteria = resp.data["snapshot"]["criteria"]
-        self.assertEqual([(c["id"], c["stage"], c["lower"], c["upper"]) for c in criteria], [(raw.pk, "MOLDING_HARDNESS", "61", "69")])
-        self.assertEqual(criteria[0]["provenance"]["category"], "6001")
+        self.assertEqual([(c["id"], c["stage"], c["lower"], c["upper"]) for c in criteria], [(raw.pk, "MOLDING_HARDNESS", "61", "65")])
+        self.assertEqual(criteria[0]["provenance"]["category"], "2001")
         self.assertEqual(ProductInspectionCriterion.objects.count(), count)
         raw.refresh_from_db()
         self.assertEqual(raw.raw_data, original_raw)
-        self.assertEqual(raw.category, "6001")
+        self.assertEqual(raw.category, "2001")
         self.assertEqual(self.client.post(f"/api/flow-cards/standards/{standard_id}/activate/", {}, format="json").status_code, 200)
         ctx = prep.context({"order_id":order.pk,"order_plan":"1"}, self.user)
         self.assertEqual(ctx["auto_standard_id"], standard_id)
@@ -149,7 +152,9 @@ class CustomerInspectionTests(APITestCase):
         self.assertIn("下模实测模温", labels)
         self.assertEqual(labels.splitlines().count("175～180 °C"), 2)
         self.assertNotIn("标准模温（上下模共用）", labels)
-        self.assertIn("61～69 度", labels)
+        self.assertIn("61～65 度", labels)
+        self.assertIn("6001 成品检验", labels)
+        self.assertIn("HD（硬度）  61～69 度", labels)
         self.assertNotIn("烤后硬度", labels)
         self.assertNotIn("接触温度", labels)
         self.assertEqual([g["category"] for g in group.snapshot["customer_inspections"][0]["groups"]], ["2001","6001"])
@@ -157,17 +162,23 @@ class CustomerInspectionTests(APITestCase):
         stored.snapshot["reference"]["primary"]["temperature_upper"] = "183"
         stored.save(update_fields=["snapshot"])
         self.assertEqual(prep.context({"order_id":order.pk,"order_plan":"1"}, self.user)["auto_standard_id"], None)
+        with patch("reportlab.pdfgen.canvas.Canvas.drawString", autospec=True) as draw:
+            render_cards([(group.cards.first(), 1)])
+        reprint = [str(c.args[3]) for c in draw.call_args_list]
+        self.assertIn("61～65 度", reprint)
+        self.assertIn("175～180 °C", reprint)
+        self.assertNotIn("175～183 °C", reprint)
 
-    def test_two_hardness_stages_same_6001_and_2001_readonly_on_product(self):
+    def test_two_hardness_stages_and_same_dimension_keep_their_own_order_limits(self):
         order, _, _ = self.order(bake=True, extra=[("6001", "C/S-A", 2.9, 3.1, "mm"),
-            ("6001", "FLASHLEN", 0, .24, "mm"), ("2001", "C/S-R", 2.9, 3.1, "mm"),
+            ("6001", "FLASHLEN", None, .24, "mm"), ("2001", "C/S-A", 2.8, 3.2, "mm"),
             ("2001", "FLASHT", 0, .24, "mm"), ("2001", "MISMATCH", 0, .24, "mm")])
         other, _, _ = self.order("CI-J2", customer="L", project="XP-2")
         self.assertEqual(order.product_specification_id, other.product_specification_id)
         self.grant()
         data = self.read(order)
-        self.assertEqual({r["key"] for r in data["selection"]["main"]}, {"HD", "C/S-A", "FLASHLEN"})
-        self.assertEqual({r["key"] for r in data["selection"]["supplements"]}, {"C/S-R", "FLASH", "FLASHT", "MISMATCH"})
+        self.assertEqual({r["key"] for r in data["selection"]["finished"]}, {"HD", "C/S-A", "FLASHLEN"})
+        self.assertEqual({r["key"] for r in data["selection"]["molding"]}, {"HD", "C/S-A", "FLASH", "FLASHT", "MISMATCH"})
         result = self.client.post(self.endpoint(order), {"action":"confirm","digest":data["digest"]}, format="json")
         self.assertEqual(result.status_code, 200, result.data)
         review = CustomerInspectionReview.objects.get(order=order)
@@ -175,27 +186,29 @@ class CustomerInspectionTests(APITestCase):
         response = self.client.get(f"/api/orders/product-specifications/{order.product_specification_id}/customer-inspection/")
         scopes = {r["customer_code"]:r for r in response.data["results"]}
         self.assertEqual(scopes["J"]["selection"], data["selection"])
-        self.assertEqual({r["key"] for r in scopes["L"]["selection"]["supplements"]}, {"FLASH"})
+        self.assertEqual({r["key"] for r in scopes["L"]["selection"]["molding"]}, {"HD", "FLASH"})
         bake = {"state":"APPLICABLE", "temperature_value":"150", "minutes_value":"120"}
-        primary_raw = ProductInspectionCriterion.objects.get(order=order, category="6001", inspection_item="HD")
+        forming = ProductInspectionCriterion.objects.get(order=order, category="2001", inspection_item="HD")
+        finished = ProductInspectionCriterion.objects.get(order=order, category="6001", inspection_item="HD")
         manual_raw = ProductInspectionCriterion.objects.get(order=order, category="2001", inspection_item="FLASH")
         path = "/api/flow-cards/standards/"
         for invalid in [
-            {"name":"HD", "stage":"MOLDING_HARDNESS", "customer_item":"HD", "upper":"65"},
+            {"name":"HD", "stage":"MOLDING_HARDNESS", "customer_item":"HD", "upper":"69"},
+            {"name":"HD", "stage":"BAKED_HARDNESS", "customer_item":"HD", "upper":"65"},
             {"name":"FLASH", "stage":"DIMENSION", "criterion_id":manual_raw.pk},
         ]:
             rejected = self.client.post(path, self.adoption_body(order, data, bake=bake, criteria=[invalid]), format="json")
             self.assertEqual(rejected.status_code, 400, rejected.data)
-        resp = self.client.post(path, self.adoption_body(order, data, bake=bake), format="json")
+        resp = self.client.post(path, self.adoption_body(order, data, bake=bake, dimension_count=1), format="json")
         self.assertEqual(resp.status_code, 201, resp.data)
         snap = resp.data["snapshot"]
         self.assertEqual(snap["customer_reference"]["selection"], data["selection"])
         self.assertTrue(snap["route"]["baked_hardness"])
         self.assertEqual([(c["stage"], c["upper"], c["id"]) for c in snap["criteria"] if c["name"] == "HD"],
-                         [("MOLDING_HARDNESS","69",primary_raw.pk), ("BAKED_HARDNESS","69",primary_raw.pk)])
+                         [("MOLDING_HARDNESS","65",forming.pk), ("BAKED_HARDNESS","69",finished.pk)])
         axis = next(c for c in snap["criteria"] if c["name"] == "C/S-A")
-        self.assertFalse(axis["follow_package"])
-        self.assertTrue(all(c["provenance"]["category"] == "6001" for c in snap["criteria"]))
+        self.assertTrue(axis["follow_package"])
+        self.assertEqual((axis["lower"], axis["upper"], axis["provenance"]["category"]), ("2.8", "3.2", "2001"))
         self.assertEqual(self.client.post(f"{path}{resp.data['id']}/activate/", {}, format="json").status_code, 200)
         group = prep.save_draft({"product_id":order.product_specification_id,"order_id":order.pk,"order_plan":True,"standard_id":resp.data["id"],"planned_molds":80,"request_key":uuid.uuid4().hex}, self.user)
         group = services.generate_group(group, self.user)
@@ -203,11 +216,13 @@ class CustomerInspectionTests(APITestCase):
             render_cards([(group.cards.first(), 0)])
         labels = [str(c.args[3]) for c in draw.call_args_list]
         self.assertIn("成型后硬度", labels)
-        self.assertTrue(any("烤后硬度" in v for v in labels), labels)
-        self.assertGreaterEqual(sum("61～69 度" in v for v in labels), 2)
-        self.assertFalse(any("C/S-A" in v or "FLASHT" in v or "MISMATCH" in v for v in labels))
+        self.assertIn("61～65 度", labels)
+        self.assertIn("烤后硬度（6001）  61～69 度", labels)
+        self.assertIn("2.8～3.2 mm", labels)
+        self.assertTrue(any("2.9～3.1 mm" in v for v in labels), labels)
+        self.assertTrue(any("FLASHLEN" in v and "≤ 0.24 mm" in v for v in labels), labels)
 
-    def test_6001_conflicts_do_not_fall_back_and_2001_conflicts_never_become_limits(self):
+    def test_conflicts_do_not_fall_back_between_categories(self):
         def row(category, item, hi, customer="J", project="XP"):
             return {"category": category, "inspection_item": item, "customer": customer, "project_no": project,
                     "version": "D01", "lower_limit": "50", "upper_limit": hi, "unit": "度"}
@@ -215,21 +230,74 @@ class CustomerInspectionTests(APITestCase):
                                       row("2001","HD","62"), row("2001","SG","60")], {})
         chosen = ci.selection(conflict)
         self.assertTrue(chosen["problems"])
-        self.assertEqual(chosen["main"], [])
-        self.assertEqual([r["key"] for r in chosen["supplements"]], ["SG"])
+        self.assertEqual(chosen["finished"], [])
+        self.assertEqual([r["key"] for r in chosen["molding"]], ["HD", "SG"])
         invalid_ref = ci.build_snapshot([row("6001","HD","69"), row("2001","HD","bad"),
                                          row("2001","SG","bad")], {})
         self.assertTrue(invalid_ref["digest"])
-        self.assertEqual([r["key"] for r in ci.selection(invalid_ref)["main"]], ["HD"])
-        self.assertTrue(ci.selection(invalid_ref)["warnings"])
+        self.assertEqual([r["key"] for r in ci.selection(invalid_ref)["finished"]], ["HD"])
+        self.assertEqual(ci.selection(invalid_ref)["molding"], [])
+        self.assertTrue(ci.selection(invalid_ref)["problems"])
         other = ci.build_snapshot([row("6001","HD","69"), row("2001","SG","60", customer="L")], {})
         self.assertFalse(other["digest"])
-        self.assertEqual(ci.selection(other)["supplements"], [])
-        only_reference = ci.selection(ci.build_snapshot([row("2001","HD","62")], {}))
-        self.assertEqual(only_reference["main"], [])
-        self.assertIsNone(only_reference["supplements"][0]["stage"])
+        self.assertEqual(ci.selection(other)["molding"], [])
+        for category, baked, expected in (("2001", True, ["MOLDING_HARDNESS"]), ("6001", True, ["BAKED_HARDNESS"]), ("6001", False, [])):
+            result = ci.selection(ci.build_snapshot([row(category,"HD","62")], {}))
+            self.assertEqual([stage for _, stage in ci.measurement_rows(result, baked=baked)], expected)
 
-    def test_inherited_6001_adoption_is_scoped_and_reuses_the_same_reference_row(self):
+    def test_old_policy_draft_must_be_refreshed_but_legacy_pdf_stays_frozen(self):
+        order, _, _ = self.order()
+        self.grant()
+        data = self.read(order)
+        self.assertEqual(self.client.post(self.endpoint(order), {"action":"confirm", "digest":data["digest"]}).status_code, 200)
+        path = "/api/flow-cards/standards/"
+        saved = self.client.post(path, self.adoption_body(order, data), format="json")
+        self.assertEqual(saved.status_code, 201, saved.data)
+        self.assertEqual(self.client.post(f"{path}{saved.data['id']}/activate/", {}, format="json").status_code, 200)
+        group = prep.save_draft({"product_id":order.product_specification_id,"order_id":order.pk,"order_plan":True,
+                                 "standard_id":saved.data["id"],"planned_molds":80,"request_key":uuid.uuid4().hex}, self.user)
+        current = deepcopy(group.snapshot)
+        group.snapshot["customer_inspections"][0]["selection"] = {"policy":"6001-primary-v1"}
+        with self.assertRaisesMessage(prep.PreparationConflict, "重新保存备卡"):
+            prep.validate_generation(group)
+        group.snapshot = current
+        group = services.generate_group(group, self.user)
+        card = group.cards.first()
+        legacy = deepcopy(card.group.snapshot)
+        legacy["customer_inspections"][0]["selection"] = {"policy":"6001-primary-v1"}
+        legacy["standard"]["snapshot"]["criteria"][0]["upper"] = "69"
+        card.group.snapshot = legacy  # Simulate the frozen paper input of a pre-change card; do not write to DB.
+        with patch("reportlab.pdfgen.canvas.Canvas.drawString", autospec=True) as draw:
+            render_cards([(card, 1)])
+        labels = [str(c.args[3]) for c in draw.call_args_list]
+        self.assertIn("61～69 度", labels)
+        self.assertNotIn("61～65 度", labels)
+        self.assertFalse(any("6001 成品检验" in label for label in labels))
+
+    def test_missing_category_stays_missing_on_paper(self):
+        self.grant()
+        for i, category in enumerate(("2001", "6001"), 1):
+            with self.subTest(category=category):
+                order, _, _ = self.order(f"CI-ONE-STAGE-{i}", day=i+3, bake=True, categories=(category,))
+                data = self.read(order)
+                self.assertEqual(self.client.post(self.endpoint(order), {"action":"confirm", "digest":data["digest"]}).status_code, 200)
+                path = "/api/flow-cards/standards/"
+                body = self.adoption_body(order, data, bake={"state":"APPLICABLE", "temperature_value":"150", "minutes_value":"120"})
+                saved = self.client.post(path, body, format="json")
+                self.assertEqual(saved.status_code, 201, saved.data)
+                self.assertEqual(self.client.post(f"{path}{saved.data['id']}/activate/", {}).status_code, 200)
+                group = prep.save_draft({"product_id":order.product_specification_id,"order_id":order.pk,"order_plan":True,
+                                         "standard_id":saved.data["id"],"planned_molds":80,"request_key":uuid.uuid4().hex}, self.user)
+                card = services.generate_group(group, self.user).cards.first()
+                with patch("reportlab.pdfgen.canvas.Canvas.drawString", autospec=True) as draw:
+                    render_cards([(card, 0)])
+                labels = [str(c.args[3]) for c in draw.call_args_list]
+                self.assertEqual("成型后硬度" in labels, category == "2001")
+                self.assertEqual(any("烤后硬度（6001）" in label for label in labels), category == "6001")
+                self.assertTrue(any(label.startswith("6001 成品检验：原表未提供") if category == "2001" else
+                                    label.startswith("2001 成型：原表未提供") for label in labels))
+
+    def test_inherited_adoption_is_scoped_and_reuses_the_same_reference_row(self):
         original, _, _ = self.order()
         self.grant()
         data = self.read(original)
@@ -247,7 +315,7 @@ class CustomerInspectionTests(APITestCase):
             self.assertEqual(resp.status_code, 201, resp.data)
             entry, = resp.data["snapshot"]["criteria"]
             used.add(entry["id"])
-            self.assertEqual((entry["upper"], entry["order_id"]), ("69", new.pk))
+            self.assertEqual((entry["upper"], entry["order_id"]), ("65", new.pk))
         self.assertEqual(len(used), 1)
         self.assertEqual(ProductInspectionCriterion.objects.filter(order=new).count(), 1)
         self.assertEqual(ProductInspectionCriterion.objects.filter(order=original).count(), 3)
@@ -323,6 +391,13 @@ class CustomerInspectionTests(APITestCase):
         }, self.user)
         prep.activate_standard(standard, self.user)
         group = prep.save_draft({"product_id": order.product_specification_id, "order_id":order.pk, "order_plan":True, "planned_molds":200, "request_key":uuid.uuid4().hex}, self.user)
+        with self.assertRaisesMessage(services.ValidationError, "核对翔邦原表"):
+            services.generate_group(group, self.user)
+        payload = self.read(order)
+        self.assertEqual(self.client.post(self.endpoint(order), {"action":"confirm", "digest":payload["digest"]}).status_code, 200)
+        group = prep.save_draft({"product_id": order.product_specification_id, "order_id":order.pk, "order_plan":True,
+                                 "planned_molds":200, "group_id":str(group.pk), "expected_revision":group.revision,
+                                 "request_key":uuid.uuid4().hex}, self.user)
         group = services.generate_group(group, self.user)
         self.assertEqual(group.snapshot["orders"][0]["customer"], "翔邦")
         self.assertEqual(group.snapshot["orders"][0]["customer_code"], "J")
@@ -333,6 +408,7 @@ class CustomerInspectionTests(APITestCase):
         with patch("reportlab.pdfgen.canvas.Canvas.drawString", autospec=True) as draw:
             render_cards([(card, 0)])
         self.assertTrue(any("客户 J" in str(c.args[3]) for c in draw.call_args_list))
+        self.assertTrue(any("61～65 度" in str(c.args[3]) for c in draw.call_args_list))
         with patch("orders.customer_inspection_pdf.Paragraph", wraps=Paragraph) as paragraph:
             current = self.client.get(f"/api/flow-cards/cards/{card.pk}/customer-inspection/")
         self.assertEqual(current.status_code, 200)

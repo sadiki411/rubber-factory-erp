@@ -15,10 +15,13 @@ from .models import BusinessImportBatch, CustomerInspectionReview, OrderInspecti
 
 FACTORY = BusinessImportBatch.SourceType.FACTORY_WORK_CONTACT
 SOURCE = "翔邦"
-SELECTION_POLICY = "6001-primary-v1"
+STAGE_SELECTION_POLICY = "xiangbang-by-stage-v2"
+SELECTION_POLICY = STAGE_SELECTION_POLICY
 ADOPTED_CATEGORY = "翔邦6001制卡引用"
+STAGED_ADOPTED_CATEGORY = "翔邦分阶段制卡引用"
+ADOPTED_CATEGORIES = (ADOPTED_CATEGORY, STAGED_ADOPTED_CATEGORY)
 _ITEM_ALIASES = {
-    "硬度": "HD", "成型硬度": "HD", "成型后硬度": "HD", "烤后硬度": "HD", "二烤后硬度": "HD",
+    "硬度": "HD", "成型硬度": "HD", "成型后硬度": "HD", "烤后硬度": "HD", "二烤后硬度": "HD", "成品硬度": "HD",
     "密度": "SG", "比重": "SG", "内径": "ID", "外径": "OD", "厚度": "THK",
     "线径": "C/S", "截面直径": "C/S", "轴向线径": "C/S-A", "径向线径": "C/S-R",
     "合模错位": "MISMATCH", "错模": "MISMATCH", "毛边厚度": "FLASHT",
@@ -57,8 +60,8 @@ def number(value):
 
 
 def selection(snapshot):
-    """Derive how this factory uses the received requirements; never rewrite the source."""
-    result = {"policy": SELECTION_POLICY, "main": [], "supplements": [], "problems": [], "warnings": []}
+    """Keep independent customer limits for forming and finished inspection."""
+    result = {"policy": SELECTION_POLICY, "molding": [], "finished": [], "problems": []}
     customer, project = snapshot.get("customer_code"), snapshot.get("project_no")
     if not customer or not project:
         return result
@@ -72,23 +75,46 @@ def selection(snapshot):
             grouped[category][key].append({
                 **row, "key": key, "category": category, "version": group["version"],
                 "customer_code": customer, "project_no": project,
-                "stage": "MOLDING_HARDNESS" if key == "HD" else "DIMENSION" if key in DIMENSION_ITEMS else None,
             })
-    for category, bucket in (("6001", "main"), ("2001", "supplements")):
+    for category, bucket in (("2001", "molding"), ("6001", "finished")):
+        versions = {row["version"] for rows in grouped[category].values() for row in rows if row["version"]}
+        if len(versions) > 1:
+            result["problems"].append(f"{category} 同时有不同版号，待核对；不合并限值。")
+            continue
         for key, rows in grouped[category].items():
-            if category == "2001" and key in grouped["6001"]:
-                continue  # Mere presence in 6001 precludes a fallback, even if its values need review.
             signatures = {(row["version"], number(row["lower"]), number(row["upper"]), row["unit"]) for row in rows}
             row = rows[0]
             low, high = number(row["lower"]), number(row["upper"])
-            if (len(signatures) != 1 or not key or not row["unit"] or not row["version"]
+            if (len(signatures) != 1 or not key or not row["unit"] or (category == "6001" and not row["version"])
                     or low is None or high is None or not (low or high)
                     or (low and high and Decimal(low) > Decimal(high))):
-                result["problems" if category == "6001" else "warnings"].append(
+                result["problems"].append(
                     f"{category} / {row['item'] or '未填写项目'} 的版号、范围或单位待核对；不自动带入。")
                 continue
-            result[bucket].append({**row, "stage": row["stage"] if category == "6001" else None})
+            result[bucket].append(row)
     return result
+
+
+def measurement_rows(selected, *, baked):
+    """Only map to measurements whose actual shop-floor stage is defined."""
+    for row in selected["molding"]:
+        if row["key"] == "HD":
+            yield row, "MOLDING_HARDNESS"
+        elif row["key"] in DIMENSION_ITEMS:
+            yield row, "DIMENSION"
+    if baked:
+        for row in selected["finished"]:
+            if row["key"] == "HD":
+                yield row, "BAKED_HARDNESS"
+
+
+def frozen_selection(documents):
+    """Render the stored policy, not today's policy on an already issued card."""
+    if not documents or not documents[0].get("digest") or any(
+            d.get("status") not in ("CONFIRMED", "INHERITED") or d.get("digest") != documents[0]["digest"]
+            or d.get("selection", {}).get("policy") != STAGE_SELECTION_POLICY for d in documents):
+        return None
+    return documents[0]["selection"]
 
 
 _SPAN = r"(?P<lo>\d{1,6}(?:\.\d{1,4})?)(?:\s*[-~～—–至]\s*(?P<hi>\d{1,6}(?:\.\d{1,4})?))?"

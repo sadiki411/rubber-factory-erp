@@ -6,8 +6,10 @@ export type CustomerInspectionGroup = {
   customer_code: string; project_no: string; category: string; version: string
   rows: InspectionSourceRow[]
 }
-export type CustomerInspectionSelectionRow = InspectionSourceRow & Omit<CustomerInspectionGroup,'rows'> & { key: string; stage: 'MOLDING_HARDNESS' | 'DIMENSION' | null }
-export type CustomerInspectionSelection = { policy: string; main: CustomerInspectionSelectionRow[]; supplements: CustomerInspectionSelectionRow[]; problems: string[]; warnings: string[] }
+export type CustomerInspectionSelectionRow = InspectionSourceRow & Omit<CustomerInspectionGroup,'rows'> & { key: string }
+export type CustomerInspectionSelection = { policy: string; molding: CustomerInspectionSelectionRow[]; finished: CustomerInspectionSelectionRow[]; problems: string[] }
+
+export const inspectionCategoryLabel = (category: string) => category === '2001' ? '2001（成型）' : category === '6001' ? '6001（成品检验）' : category
 export type CustomerInspection = {
   order_id: number; order_no: string; item_no: string; customer_code: string; project_no: string; source: string; supplier: string
   status: 'PENDING' | 'CONFLICT' | 'CONFIRMED' | 'INHERITED' | 'MISSING'

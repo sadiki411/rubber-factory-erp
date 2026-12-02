@@ -9,6 +9,7 @@ from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
 
 from erp.inspection_labels import inspection_item_label
+from orders import customer_inspection as ci
 from .guidance import bake_text, oil_instruction, parameter_text, usable
 from .limits import limit_text
 from .measurements import applicable_criteria
@@ -164,16 +165,35 @@ def build_rows(card, second_inspection, *, include_material=False):
     ss = std.get("snapshot", {})
     params = snap.get("process_parameters", {})
     criteria = applicable_criteria(ss.get("criteria", []))
+    documents = snap.get("customer_inspections", [])
+    by_stage = any(d.get("selection", {}).get("policy") == ci.STAGE_SELECTION_POLICY for d in documents)
+    received = ci.frozen_selection(documents) if by_stage else None
+    molding, finished = (received["molding"], received["finished"]) if received else ([], [])
+
+    def raw_limits(row):
+        return limit_text({**row, "limit_mode": "RANGE" if row["lower"] and row["upper"] else "LOWER" if row["lower"] else "UPPER"})
+
     def criterion(stage):
         return next((r for r in criteria if r["stage"] == stage), None)
     def limits(row):
         return "标准待核" if not row or row.get("requirement_state") in ("RAW_UNCONFIRMED", "NOT_PROVIDED") else limit_text(row)
-    def write(label, share=1):
-        return Cell(label, share=share, writing=True)
+    def write(label, share=1, size=10.2):
+        return Cell(label, share=share, size=size, writing=True)
     def block(label, share=1):
         return Cell(label, share=share, size=10.5, shade=True)
     def one(value, size=10.2, shade=False):
         return (Cell(value, size=size, shade=shade),)
+
+    def inspection_rows(rows, heading=""):
+        if not rows and heading:
+            yield one(heading, shade=True), 5.4, False
+        for i in range(0, len(rows), 2):
+            parts = [write(f"{short_item_label(r['item'])}  {raw_limits(r)}") for r in rows[i:i+2]]
+            if len(parts) == 1:
+                parts.append(Cell(""))
+            if heading:
+                parts = [block(heading if i == 0 else "续", .7), *(Cell(p.value, 1.7, 9.3, writing=p.writing) for p in parts)]
+            yield tuple(parts), 6.2, False
 
     customers = "、".join(sorted({
         o.get("customer_code") or ("待核" if "customer_code" in o else o.get("customer") or "未登记") for o in snap["orders"]
@@ -192,8 +212,10 @@ def build_rows(card, second_inspection, *, include_material=False):
 
     if snap.get("sample_only") and not std:
         yield one("仅供排版核对：尚无已确认的产品标准，不用于生产。", shade=True), 7, False
-    if route.get("molding"):
-        yield (block("生产实测", 2), write("时间", 2), write("测量人", 1.3)), 6, True
+    if by_stage and received is None:
+        yield one("翔邦原表待核对，未带入成型或成品检验限值。", shade=True), 6, False
+    if route.get("molding") or molding:
+        yield (block("成型实测 · 2001" if molding else "生产实测", 2), write("时间", 2), write("测量人", 1.3)), 6, True
         temp = params.get("mold_temperature_range", {})
         mode = snap.get("temperature_plan", {}).get("mode", "PENDING")
         simple = bool(temp) or (ss.get("packaging", {}).get("simple_entry") is True
@@ -209,14 +231,17 @@ def build_rows(card, second_inspection, *, include_material=False):
                 if criterion(stage) or mode in ("FIRST","EVERY"):
                     columns.append((label,limits(criterion(stage)) if criterion(stage) else (
                         parameter_text(p) if usable(key,p) else "标准待核")))
-        hardness = criterion("MOLDING_HARDNESS")
+        hardness = next((r for r in molding if r["key"] == "HD"), None) if by_stage else criterion("MOLDING_HARDNESS")
         if hardness:
-            columns.append((hardness_label(ss, "MOLDING_HARDNESS", "成型后硬度"),limits(hardness)))
-        dimensions = [r for r in criteria if r["stage"] == "DIMENSION"]
-        dimension_count = max(len(dimensions), ss.get("dimension_count") or 0)
+            columns.append((hardness_label(ss, "MOLDING_HARDNESS", "成型后硬度"),raw_limits(hardness) if by_stage else limits(hardness)))
+        dimensions = [r for r in molding if r["key"] in ci.DIMENSION_ITEMS] if by_stage else [r for r in criteria if r["stage"] == "DIMENSION"]
+        dimension_count = len(dimensions) if by_stage else max(len(dimensions), ss.get("dimension_count") or 0)
         for i in range(min(2,dimension_count)):
             row = dimensions[i] if i < len(dimensions) else None
-            columns.append((short_item_label(row["name"]) if row else f"关键尺寸 {i+1}",limits(row)))
+            if by_stage:
+                columns.append((short_item_label(row["item"]), raw_limits(row)))
+            else:
+                columns.append((short_item_label(row["name"]) if row else f"关键尺寸 {i+1}",limits(row)))
         if columns:
             for i, name in enumerate(("项目","标准","实测")):
                 yield (Cell(name,.48,10,"center",i==0), *(
@@ -233,8 +258,13 @@ def build_rows(card, second_inspection, *, include_material=False):
                     and g.get("warning") and not g["warning"].startswith("翔邦") and (g.get("raw_reference") or g.get("value") != "未提供")]
         if warnings:
             yield one("；".join(f"{g['label']}：{g['warning']}" for g in warnings),9.4), 5.5, False
-        for row in dimensions[2:]:
-            yield (Cell(f"{inspection_item_label(row['name'])}  {limits(row)}",3), write("实测",2)), 7.5, True
+        if by_stage:
+            yield from inspection_rows([*dimensions[2:], *(r for r in molding if r["key"] != "HD" and r["key"] not in ci.DIMENSION_ITEMS)])
+            if received and not molding:
+                yield one("2001 成型：原表未提供限值", size=9.6), 5.4, False
+        else:
+            for row in dimensions[2:]:
+                yield (Cell(f"{inspection_item_label(row['name'])}  {limits(row)}",3), write("实测",2)), 7.5, True
         if dimension_count > max(2,len(dimensions)):
             yield one(f"需测尺寸共 {dimension_count} 项，尚缺 {dimension_count-len(dimensions)} 项要求待核",9.5), 6, False
 
@@ -254,14 +284,29 @@ def build_rows(card, second_inspection, *, include_material=False):
         yield (Cell("",1.7,options=("毛边完成","待处理")),block("实际洒油",.95),
                Cell("",1.5,options=("正常","少量","否")),write("毛边员",1.2)), 7.2, True
     if route.get("bake"):
-        yield (block(f"二烤建议  {bake_text(ss.get('bake',{}))}",2.5),
-               write("实测温度 °C",1.4),write("实测时间 min",1.4)), 6.8, True
-        yield (write("日期",1.4),write("盘号",1.2),write("二烤员",1)), 6.8, True
-    if route.get("baked_hardness"):
+        suggestion = f"二烤建议  {bake_text(ss.get('bake',{}))}"
+        if by_stage:
+            yield (block(suggestion,3),write("温°C",1.35,9.4),write("时min",1.35,9.4),
+                   write("日期",1.35,9.4),write("盘号",1.25,9.4),write("二烤员",1.45,9.4)), 6.8, True
+        else:
+            yield (block(suggestion,2.5),write("实测温度 °C",1.4),write("实测时间 min",1.4)), 6.8, True
+            yield (write("日期",1.4),write("盘号",1.2),write("二烤员",1)), 6.8, True
+    finished_hardness = next((r for r in finished if r["key"] == "HD"), None)
+    if by_stage and finished_hardness and route.get("bake"):
+        title = hardness_label(ss, "BAKED_HARDNESS", "烤后硬度（6001）")
+        yield (block(f"{title}  {raw_limits(finished_hardness)}",2.7),write("实测",1.1,9.4),
+               write("取样盘",1.02,9.4),write("测量时间",1.25,9.4),write("测量人",1.02,9.4)), 6.8, True
+    elif not by_stage and route.get("baked_hardness"):
         title = hardness_label(ss, "BAKED_HARDNESS", "烤后硬度")
         yield (block(f"{title}  {limits(criterion('BAKED_HARDNESS'))}",2),write("实测硬度",1)), 6.8, True
         yield (write("取样盘",1),write("测量时间",1.5),write("测量人",1)), 6.8, True
-    if route.get("inspection"):
+    if finished:
+        already_printed = finished_hardness is not None and route.get("bake")
+        rest = [r for r in finished if not (already_printed and r["key"] == "HD")]
+        yield from inspection_rows(rest, "6001 成品检验" if rest or not already_printed else "6001 成品检验 · 硬度见烤后栏")
+    elif received:
+        yield one("6001 成品检验：原表未提供限值", size=9.6), 5.4, False
+    if route.get("inspection") or finished:
         if second_inspection:
             yield (block("品检员",.7),write("一检：",1.7),write("二检：",1.7)), 7.8, True
         else:
@@ -318,11 +363,12 @@ def render_cards_v7(items, *, second_inspection=False, paper_layout=SINGLE, incl
             # Fit normal full-route cards (including whole-mold + bake) without
             # sending a signature to a new page. Only reclaim padding; long
             # documents still continue rather than losing facts or shrinking type.
-            fit = [paper.height_for(cells, 8.8 if cells[0].value == "实测" else 6 if stretch else 5.4)
+            staged = ci.frozen_selection(snap.get("customer_inspections", [])) is not None
+            fit = [paper.height_for(cells, (8.2 if staged else 8.8) if cells[0].value == "实测" else 5.4 if staged or not stretch else 6)
                    for cells, _, stretch in rows]
             reclaim = sum(max(0,h-low) for (_,h,_),low in zip(rows,fit))
-            if reclaim + free >= 0:
-                ratio = -free/reclaim
+            if reclaim and (staged or reclaim + free >= 0):
+                ratio = min(1, -free/reclaim)
                 rows = [(cells,h-max(0,h-low)*ratio,stretch) for (cells,h,stretch),low in zip(rows,fit)]
                 free = 0
         stretch_count = sum(flag for _,_,flag in rows)

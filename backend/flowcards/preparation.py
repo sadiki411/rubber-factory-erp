@@ -183,7 +183,7 @@ def require_compatible_orders(product, orders, standard):
 def source_rows(product, orders):
     ids = [o.pk for o in orders]
     customers = {order_customer_key(o) for o in orders}
-    qs = ProductInspectionCriterion.objects.filter(product_specification=product).exclude(category=ci.ADOPTED_CATEGORY).filter(Q(order__isnull=True) | Q(order_id__in=ids)).select_related("source_batch")
+    qs = ProductInspectionCriterion.objects.filter(product_specification=product).exclude(category__in=ci.ADOPTED_CATEGORIES).filter(Q(order__isnull=True) | Q(order_id__in=ids)).select_related("source_batch")
     return [c for c in qs.order_by("id") if not customers or not c.customer or c.customer.casefold() in customers
             or (c.order_id in ids and c.source_batch and c.source_batch.source_type == ci.FACTORY)]
 
@@ -583,9 +583,26 @@ def validate_generation(group):
     current_source = ci.card_payloads(orders, inspections)
     before_source = group.snapshot.get("customer_inspections", [])
     def source_key(refs):
-        return {i["order_id"]: (i["digest"], i["groups"], i["reference"], i["status"]) for i in refs}
+        return {i["order_id"]: (i["digest"], i["groups"], i["reference"], i["status"], i.get("selection", {}).get("policy")) for i in refs}
     if source_key(before_source) != source_key(current_source):
         raise PreparationConflict("订单客户要求已变化，请刷新并重新保存备卡资料后再发号。")
+    if current_source:
+        selected = ci.frozen_selection(current_source)
+        if selected is None:
+            raise ValidationError({"standard_id": "请先在订单完整查看核对翔邦原表；有冲突时以更正后的原表为准。"})
+        route = group.snapshot.get("route", {})
+        if not route.get("bake") and any(d["reference"]["secondary"]["state"] == "REFERENCE" for d in current_source):
+            raise ValidationError({"bake": "本单原表要求二烤，请先核对二烤条件及工艺路线。"})
+        mapped = {(stage, row["key"]): row for row, stage in ci.measurement_rows(selected, baked=route.get("bake"))}
+        for c in group.standard.snapshot.get("criteria", []):
+            if c.get("follow_package") is False or c.get("limit_mode") == "NONE":
+                continue
+            stage, key = c["stage"], ci.item_key(c["name"])
+            raw = mapped.get((stage, key))
+            if (raw and (any(ci.number(c[field]) != ci.number(raw[field]) for field in ("lower", "upper"))
+                         or c["unit"] != raw["unit"] or not all(c.get(f"{side}_inclusive", True) for side in ("lower", "upper")))) or (
+                    not raw and stage in ("MOLDING_HARDNESS", "BAKED_HARDNESS", "DIMENSION")):
+                raise ValidationError({"standard_id": "所选标准的检验阶段或限值与本单原表不符，请按 2001 成型、6001 成品检验重新带入。"})
     require_compatible_orders(group.product, orders, group.standard)
     if group.standard not in applicable_standards(group.product, group.run, orders, inspections):
         raise ValidationError({"standard_id": "标准适用条件已变化，请重新核对。"})

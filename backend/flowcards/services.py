@@ -160,8 +160,9 @@ def requirement_warnings(product, orders, standard=None, *, separate_customer_re
 
 
 def adopted_criteria(document, product, order, entries, bake):
-    """Use only the confirmed, frozen 6001 rows, not client-supplied limits."""
-    primary = {row["key"]: row for row in document["selection"]["main"] if row["stage"]}
+    """Match each adopted measurement to its own confirmed source stage."""
+    mapped = {(row["key"], stage): row for row, stage in ci.measurement_rows(
+        document["selection"], baked=bake["state"] == "APPLICABLE")}
     selected = {}
     others = []
     for entry in entries:
@@ -171,47 +172,40 @@ def adopted_criteria(document, product, order, entries, bake):
         stage = entry.get("stage")
         if entry.get("customer_item"):
             item = entry["customer_item"]
-            if not isinstance(item, str) or not isinstance(stage, str) or item not in primary or key != item or (item, stage) in selected:
-                raise ValidationError({"criteria": "6001 检验项目无效或重复，请重新带入本单标准。"})
-            row = primary[item]
-            allowed_stages = {row["stage"]} | ({"BAKED_HARDNESS"} if item == "HD" and bake["state"] == "APPLICABLE" else set())
-            if stage not in allowed_stages:
-                raise ValidationError({"criteria": "6001 项目的检测阶段与本单不符。"})
+            if not isinstance(item, str) or not isinstance(stage, str) or key != item or (item, stage) not in mapped or (item, stage) in selected:
+                raise ValidationError({"criteria": "翔邦检验项目的类别、阶段不符或重复，请重新带入本单标准。"})
+            row = mapped[item, stage]
             if any(field in entry and ci.clean(entry[field]) != row[field] for field in ("lower", "upper", "unit")):
-                raise ValidationError({"criteria": "6001 原表的范围和单位不能改写，请重新带入本单标准。"})
+                raise ValidationError({"criteria": f"{row['category']} 原表的范围和单位不能改写，请重新带入本单标准。"})
             selected[item, stage] = entry
-        elif key in primary:
-            raise ValidationError({"criteria": "本单已有 6001 的同名项目，请采用原表，不另填不同范围。"})
+        elif stage in ("MOLDING_HARDNESS", "BAKED_HARDNESS", "DIMENSION") or key == "HD":
+            raise ValidationError({"criteria": "本单硬度和尺寸限值只采用对应类别的原表，不以手填或另一阶段补缺。"})
         else:
             others.append(entry)
     raw_rows = list(ProductInspectionCriterion.objects.filter(
-        product_specification=product, order=order, source_batch__source_type=ci.FACTORY, category="6001",
+        product_specification=product, order=order, source_batch__source_type=ci.FACTORY, category__in=("2001", "6001"),
     ).order_by("pk"))
-    for item, src in primary.items():
+    for (item, stage), src in mapped.items():
         fields = (("customer", "customer_code"), ("project_no", "project_no"), ("version", "version"),
                   ("inspection_item", "item"), ("lower_limit", "lower"), ("upper_limit", "upper"), ("unit", "unit"))
-        row = next((r for r in raw_rows if all(ci.clean(getattr(r, dst)) == src[key] for dst, key in fields)), None)
+        row = next((r for r in raw_rows if r.category == src["category"]
+                    and all(ci.clean(getattr(r, dst)) == src[key] for dst, key in fields)), None)
         if not row:
             # An inherited or earlier confirmed source may no longer have an
             # identical live import row. Keep a versioned reference on this
             # order; never update or retag the original spreadsheet record.
             row, _ = ProductInspectionCriterion.objects.get_or_create(
-                source_key=f"6001-adoption:{order.pk}:{digest(src)}",
+                source_key=f"xiangbang-stage:{order.pk}:{digest(src)}",
                 defaults={**{dst: src[key] for dst, key in fields}, "product_specification": product,
-                          "order": order, "item_no": order.item_no, "category": ci.ADOPTED_CATEGORY,
+                          "order": order, "item_no": order.item_no, "category": ci.STAGED_ADOPTED_CATEGORY,
                           "source_sheet": src["sheet"], "source_row": src["row"], "raw_data": {"customer_reference": src}},
             )
-        stages = [src["stage"]]
-        if item == "HD" and bake["state"] == "APPLICABLE":
-            stages.append("BAKED_HARDNESS")
-        for stage in stages:
-            entry = selected.get((item, stage), {})
-            printed = item == "HD" or entry.get("follow_package", False)
-            others.append({"criterion_id": row.pk, "stage": stage, "method": entry.get("method"),
-                           "limit_mode": "RANGE" if src["lower"] and src["upper"] else "LOWER" if src["lower"] else "UPPER",
-                           "requirement_state": "CONFIRMED", "critical": printed, "follow_package": printed,
-                           "provenance": {**src, "raw_text": f"{src['lower'] or '—'} ～ {src['upper'] or '—'} {src['unit']}"},
-                           "customer_item": item})
+        entry = selected.get((item, stage), {})
+        others.append({"criterion_id": row.pk, "stage": stage, "method": entry.get("method"),
+                       "limit_mode": "RANGE" if src["lower"] and src["upper"] else "LOWER" if src["lower"] else "UPPER",
+                       "requirement_state": "CONFIRMED", "critical": True, "follow_package": True,
+                       "provenance": {**src, "stage": stage, "raw_text": f"{src['lower'] or '—'} ～ {src['upper'] or '—'} {src['unit']}"},
+                       "customer_item": item})
     return others
 
 
@@ -342,10 +336,10 @@ def _save_standard(data, user, key, product):
             if row.product_specification_id != product.pk:
                 raise ValidationError({"criterion_id": "检验要求不属于此产品。"})
             if prep.enabled():
-                is_factory_reference = row.category == ci.ADOPTED_CATEGORY or (
+                is_factory_reference = row.category in ci.ADOPTED_CATEGORIES or (
                     row.source_batch_id and row.source_batch.source_type == ci.FACTORY)
-                if is_factory_reference and not (customer_reference and entry.get("customer_item") and row.category in ("6001", ci.ADOPTED_CATEGORY)):
-                    raise ValidationError({"criterion_id": "翔邦原表请从本单核对后带入。2001 仅供补缺参考，不用于制卡判定。"})
+                if is_factory_reference and not (customer_reference and entry.get("customer_item") and row.category in ("2001", "6001", ci.STAGED_ADOPTED_CATEGORY)):
+                    raise ValidationError({"criterion_id": "翔邦原表请从本单核对后按检验阶段带入。"})
                 customer = str(data.get("customer_key", "")).strip().casefold()
                 if row.customer and row.customer.casefold() != customer:
                     raise ValidationError({"criterion_id": "原行属于其他客户，不能作为当前标准的依据。"})
@@ -402,13 +396,13 @@ def _save_standard(data, user, key, product):
         raise ValidationError({"dimension_count": "需要的尺寸项目数不能少于本次已确认的尺寸项目。"})
     metadata = prep.standard_metadata(data) if prep.enabled() else {}
     if customer_reference:
-        # Keep the applied product version traceable without treating any
-        # 2001 supplemental row as a shop-floor criterion.
         metadata["customer_reference"] = {**customer_reference, "selection": document["selection"]}
         metadata["applicability"]["customer_product_no"] = customer_reference["project_no"]
-        if any(c.get("customer_item") == "HD" for c in snapshots):
+        if document["selection"]["molding"]:
             metadata["route"]["molding"] = True
-            metadata["route"]["baked_hardness"] = bake["state"] == "APPLICABLE"
+        metadata["route"]["baked_hardness"] = any(c["stage"] == "BAKED_HARDNESS" for c in snapshots)
+        if document["selection"]["finished"]:
+            metadata["route"]["inspection"] = True
         if bake["state"] != "UNKNOWN":
             metadata["route"]["bake"] = bake["state"] == "APPLICABLE"
     extra = {}
