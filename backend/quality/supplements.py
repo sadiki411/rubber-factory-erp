@@ -353,8 +353,12 @@ def _match_order_identity(order, issue, batch, *, source_line=None):
 def _release_origin_options(origin):
     batch, issue = origin.batch, origin.issue
     if (issue.kind != QualityShipmentBatch.SupplementKind.REPLACEMENT or batch.supplement_kind
-            or batch.status != QualityShipmentBatch.Status.CONFIRMED or not origin.card_no_snapshot):
+            or batch.status != QualityShipmentBatch.Status.CONFIRMED):
         return []
+    # Excluding already shipped stock from a specific order is an accounting
+    # attribution change, not reuse of a customer card. A known package ordinal
+    # and its saved order allocation suffice; _reused_card still requires the
+    # original explicit card association for a new package to reuse that number.
     try:
         _, parts = shipment_unit_allocations(batch, origin.unit_no)
     except ValueError:

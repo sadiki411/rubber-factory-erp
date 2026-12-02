@@ -256,6 +256,38 @@ class SupplementTests(QualityTestMixin, TestCase):
         self.assertEqual(delivered_quantities_by_order([self.order.pk, self.target.pk]), {self.order.pk: 30, self.target.pk: 40})
         self.assertEqual((self.gross(), QualityReturnAllocation.objects.count()), (100, 0))
 
+    def test_exact_package_without_customer_card_can_release_without_creating_shipment(self):
+        original = self.fixture(bound=False, count=2)
+        body = {"kind": "REPLACEMENT", "product_id": self.order.product_specification_id,
+                "reason": "合成：明确为原出货第2包，不抵原项次",
+                "origins": [{"batch_id": original.pk, "unit_no": 2}]}
+        issue = self.post("issues/", **body)["issue_id"]
+        route = f"issues/{issue}/"
+        detail = self.manager.get(self.endpoint + route).json()
+        self.assertEqual(detail["origins"][0]["card_no_snapshot"], "")
+        options = detail["release_options"]
+        self.assertTrue(options)
+        self.assertTrue(all(row["unit_no"] == 2 for row in options))
+        opt = options[0]
+        order_ids = [self.order.pk, self.target.pk]
+        before = delivered_quantities_by_order(order_ids)
+        args = {key: opt[key] for key in ("origin_id", "allocation_id", "expected_released")}
+        self.post(route + "delivery-release/", client=self.manager, expected=200, **args,
+                  quantity=opt["max_quantity"], original_delivery_excluded=True, note="合成明确对账")
+        before[opt["order_id"]] -= opt["max_quantity"]
+        self.assertEqual(delivered_quantities_by_order(order_ids), before)
+        self.assertEqual((self.gross(), QualityShipmentBatch.objects.count(), QualityReworkCase.objects.count()), (200, 1, 0))
+        self.ship(issue_id=issue, expected_packages=0, reused_card_no="SYNTH-UNRELATED-CARD", expected=400)
+
+    def test_unbound_package_already_returned_cannot_release_again(self):
+        original = self.fixture(bound=False)
+        self.manual_return(original)
+        result = self.post("issues/", kind="REPLACEMENT", product_id=self.order.product_specification_id,
+                           reason="合成：已实退不可再核减", origins=[{"batch_id": original.pk, "unit_no": 1}])
+        detail = self.manager.get(self.endpoint + f"issues/{result['issue_id']}/").json()
+        self.assertEqual(detail["release_options"], [])
+        self.assertEqual(ShipmentSupplementDeliveryAdjustment.objects.count(), 0)
+
     def test_E_unordered_original_and_backfill_reject_same_item_twice(self):
         original = self.ship(customer_card_no="SYNTH-E-OLD")["batch_id"]
         yesterday = timezone.localdate() - timedelta(days=1)
