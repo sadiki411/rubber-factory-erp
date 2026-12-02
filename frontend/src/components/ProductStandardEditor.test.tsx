@@ -94,10 +94,15 @@ describe('product-owned standard entry',()=>{
     expect(screen.getByDisplayValue('70')).toHaveAttribute('readonly')
     expect(screen.getByDisplayValue('3.2')).toHaveAttribute('readonly')
     expect(screen.queryByDisplayValue('0.2')).not.toBeInTheDocument()
-    for (const field of screen.getAllByRole('checkbox',{name:/按本单原表印到流转卡/})) {
-      expect(field).toBeChecked()
-      expect(field).toBeDisabled()
-    }
+    expect(screen.getAllByText('原表硬度固定打印')).toHaveLength(2)
+    expect(screen.queryByRole('checkbox',{name:/硬度/})).not.toBeInTheDocument()
+    const forming = screen.getByRole('checkbox',{name:/2.8～3.2 mm/})
+    const finished = screen.getByRole('checkbox',{name:/2.9～3.1 mm/})
+    expect(forming).not.toBeChecked()
+    expect(finished).not.toBeChecked()
+    fireEvent.click(forming)
+    fireEvent.click(forming)
+    fireEvent.click(finished)
     fireEvent.click(screen.getByRole('tab',{name:'来源与适用范围'}))
     fireEvent.click(screen.getByText(/2001 成型/,{selector:'summary'}))
     expect(screen.getByText(/FLASH（毛边，量法待确认）：0 ～ 0.2 mm/)).toBeInTheDocument()
@@ -107,7 +112,7 @@ describe('product-owned standard entry',()=>{
     fireEvent.click(screen.getByRole('radio',{name:'不需整模'}))
     fireEvent.click(screen.getByRole('button',{name:'保存并用于本单制卡'}))
     await waitFor(()=>expect(onActivated).toHaveBeenCalledWith(expect.objectContaining({id:8})))
-    expect(flowApi.saveStandard).toHaveBeenCalledWith(expect.objectContaining({customer_reference:{key:'bundle'},applicable_order_id:21,dimension_count:1,
+    expect(flowApi.saveStandard).toHaveBeenCalledWith(expect.objectContaining({customer_reference:{key:'bundle'},applicable_order_id:21,dimension_count:1,packaging:expect.objectContaining({paper_inspection_items:['6001:C/S-A']}),
       criteria:[
         expect.objectContaining({customer_item:'HD',stage:'MOLDING_HARDNESS',lower:'60',upper:'70',follow_package:true}),
         expect.objectContaining({customer_item:'C/S-A',stage:'DIMENSION',lower:'2.8',upper:'3.2',follow_package:true}),

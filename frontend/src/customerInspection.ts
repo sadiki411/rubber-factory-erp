@@ -8,6 +8,11 @@ export type CustomerInspectionGroup = {
 }
 export type CustomerInspectionSelectionRow = InspectionSourceRow & Omit<CustomerInspectionGroup,'rows'> & { key: string }
 export type CustomerInspectionSelection = { policy: string; molding: CustomerInspectionSelectionRow[]; finished: CustomerInspectionSelectionRow[]; problems: string[] }
+export type PaperInspectionOption = CustomerInspectionSelectionRow & { id: string }
+export function optionalPaperInspection(selection?: CustomerInspectionSelection): PaperInspectionOption[] {
+  return [...(selection?.molding || []), ...(selection?.finished || [])].filter(row=>row.key!=='HD')
+    .map(row=>({...row,id:`${row.category}:${row.key}`}))
+}
 
 export const inspectionCategoryLabel = (category: string) => category === '2001' ? '2001（成型）' : category === '6001' ? '6001（成品检验）' : category
 export type CustomerInspection = {

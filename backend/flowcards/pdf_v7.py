@@ -169,6 +169,12 @@ def build_rows(card, second_inspection, *, include_material=False):
     by_stage = any(d.get("selection", {}).get("policy") == ci.STAGE_SELECTION_POLICY for d in documents)
     received = ci.frozen_selection(documents) if by_stage else None
     molding, finished = (received["molding"], received["finished"]) if received else ([], [])
+    # Absence denotes a card issued under the preceding print policy. For a
+    # new card an explicit empty list means hardness only.
+    if "paper_inspection_items" in snap:
+        checked = set(snap["paper_inspection_items"])
+        molding = [r for r in molding if r["key"] == "HD" or ci.paper_item_id(r) in checked]
+        finished = [r for r in finished if r["key"] == "HD" or ci.paper_item_id(r) in checked]
 
     def raw_limits(row):
         return limit_text({**row, "limit_mode": "RANGE" if row["lower"] and row["upper"] else "LOWER" if row["lower"] else "UPPER"})
@@ -260,7 +266,7 @@ def build_rows(card, second_inspection, *, include_material=False):
             yield one("；".join(f"{g['label']}：{g['warning']}" for g in warnings),9.4), 5.5, False
         if by_stage:
             yield from inspection_rows([*dimensions[2:], *(r for r in molding if r["key"] != "HD" and r["key"] not in ci.DIMENSION_ITEMS)])
-            if received and not molding:
+            if received and not received["molding"]:
                 yield one("2001 成型：原表未提供限值", size=9.6), 5.4, False
         else:
             for row in dimensions[2:]:
@@ -304,7 +310,7 @@ def build_rows(card, second_inspection, *, include_material=False):
         already_printed = finished_hardness is not None and route.get("bake")
         rest = [r for r in finished if not (already_printed and r["key"] == "HD")]
         yield from inspection_rows(rest, "6001 成品检验" if rest or not already_printed else "6001 成品检验 · 硬度见烤后栏")
-    elif received:
+    elif received and not received["finished"]:
         yield one("6001 成品检验：原表未提供限值", size=9.6), 5.4, False
     if route.get("inspection") or finished:
         if second_inspection:

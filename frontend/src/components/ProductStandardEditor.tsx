@@ -4,10 +4,11 @@ import { flowApi, flowLimitText, flowRequestKey, finishFlowRequest, type Prepara
 import { ProductProcessFields } from './ProductProcessFields'
 import { FlowAppearancePicker } from './FlowAppearancePicker'
 import { inspectionItemLabel } from '../inspectionItemLabel'
-import type { CustomerInspection } from '../customerInspection'
+import { optionalPaperInspection, type CustomerInspection } from '../customerInspection'
 import { useReadOnly } from '../access'
 import { adoptedConditions, adoptedInspectionEntries, factoryItemLabel, mergeStandardEntries, standardItemKey, type DraftCriterion } from './standardEntry'
 import { CustomerInspectionSelectionView } from './CustomerInspectionPanel'
+import { OptionalPaperInspection } from './OptionalPaperInspection'
 import { bakeForForm, bakeForSave, bakeText, NUMERIC_PROCESS_FIELDS, processForForm, processForSave, processParameterText, TEXT_PROCESS_FIELDS, VISIBLE_NUMERIC_PROCESS_FIELDS } from './productStandardFields'
 
 const STAGES = [{value:'MOLDING_HARDNESS',label:'成型后硬度'}, {value:'BAKED_HARDNESS',label:'二烤后硬度'}, {value:'DIMENSION',label:'尺寸'}, {value:'UPPER_TEMP',label:'上模实测模温'}, {value:'LOWER_TEMP',label:'下模实测模温'}, {value:'SECONDARY_CURE',label:'二烤建议'}]
@@ -42,6 +43,7 @@ export function ProductStandardEditor({data,open,close,changed,initialTab='quali
   const [selected,setSelected] = useState<number>()
   const [identityChecked,setIdentityChecked] = useState(false)
   const [versionId,setVersionId] = useState(initial?.id)
+  const paperOptions = optionalPaperInspection(adopt?.selection ?? data.standards.find(row=>row.id===versionId)?.snapshot.customer_reference?.selection)
   const [edited,setEdited] = useState(false)
   const [tab,setTab] = useState(initialTab)
   const [sourceStages,setSourceStages] = useState<Record<number,string>>({})
@@ -146,7 +148,11 @@ export function ProductStandardEditor({data,open,close,changed,initialTab='quali
     }}>
       <Tabs activeKey={tab} onChange={setTab} renderTabBar={()=> <div role="tablist" aria-label="产品标准分区" style={{marginBlock:12}}><Space wrap>{STANDARD_TABS.filter(({key})=>!adopt||key!=='import').map(({key,label})=><Button key={key} role="tab" aria-selected={tab===key} type={tab===key?'primary':'default'} onClick={()=>setTab(key)}>{label}</Button>)}</Space></div>} items={[
         {key:'quality',label:'硬度与尺寸',children:<>
-          <Typography.Paragraph type="secondary">{adopt?'两阶段按原表印卡，完整项目见「来源与适用范围」。原表没提供的限值、量表或测法不代填。':'原文件只给一边时，只填对应的下限或上限；空白不按 0 算。尺寸可单独选择是否印到卡上。'}</Typography.Paragraph>
+          <Typography.Paragraph type="secondary">{adopt?'两类限值取订单原表，完整项目见「来源与适用范围」。原表没提供的限值、量表或测法不代填。':'原文件只给一边时，只填对应的下限或上限；空白不按 0 算。尺寸可单独选择是否印到卡上。'}</Typography.Paragraph>
+          {!!paperOptions.length&&<Card size="small" title="纸卡默认打印项目" style={{marginBottom:12}}>
+            <OptionalPaperInspection name={['packaging','paper_inspection_items']} options={paperOptions} />
+            <Typography.Text type="secondary">以后可在备卡页按本次调整，不必再维护标准。</Typography.Text>
+          </Card>}
           <Form.List name="criteria">{(fields,{add,remove})=><>{fields.map(field=>{
             const criterion:DraftCriterion|undefined=form.getFieldValue(['criteria',field.name])
             const locked=Boolean(criterion?.customer_item)
@@ -159,7 +165,8 @@ export function ProductStandardEditor({data,open,close,changed,initialTab='quali
               <Form.Item name={[field.name,'upper']} label="上限"><Input readOnly={locked} inputMode="decimal" placeholder="没有上限可留空" /></Form.Item>
               <Form.Item name={[field.name,'unit']} label="单位 / 硬度量表"><Input readOnly={locked} placeholder="mm、Shore A等，以依据为准" /></Form.Item>
             </div>
-            <Form.Item name={[field.name,'follow_package']} valuePropName="checked"><Checkbox disabled={locked}>{locked?'按本单原表印到流转卡':'印到流转卡（取消后只留标准资料）'}</Checkbox></Form.Item>
+            {locked?<Typography.Text type="secondary">{criterion?.customer_item==='HD'?'原表硬度固定打印':'打印与否由「选印检验项目」控制'}</Typography.Text>:
+              <Form.Item name={[field.name,'follow_package']} valuePropName="checked"><Checkbox>印到流转卡（取消后只留标准资料）</Checkbox></Form.Item>}
             <Form.Item noStyle shouldUpdate>{()=>{const p=form.getFieldValue(['criteria',field.name,'provenance']);return p?<Typography.Paragraph type="secondary">原文：{String(p.raw_text||'未提供')} · {String(p.file||'')} / {String(p.sheet||'')} 第{String(p.row||'未登记')}行</Typography.Paragraph>:null}}</Form.Item>
           </Card>})}{!adopt&&<Space wrap><Button onClick={()=>add(emptyCriterion('线径','DIMENSION'))}>增加线径 / 尺寸要求</Button><Button onClick={()=>add(emptyCriterion('成型硬度','MOLDING_HARDNESS'))}>增加成型硬度</Button><Button onClick={()=>add(emptyCriterion('烤后硬度','BAKED_HARDNESS'))}>增加烤后硬度</Button></Space>}</>}</Form.List>
         </>},

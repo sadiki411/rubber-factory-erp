@@ -299,6 +299,7 @@ def context(params, user):
         missing.append("多份历史准备尚未合并，请明确选择原草稿，不自动覆盖")
     if run and is_open_run(run) and not available and not drafts:
         missing.append("本段已全部备卡，请查看原卡，不重发整套")
+    paper_inspection = ci.frozen_selection(ci.card_payloads(orders, inspections))
     process = {k: getattr(product, k) for k in ("primary_curing", "secondary_curing", "total_cavities", "effective_cavities", "actual_material_length", "actual_cut_weight", "large_strip_weight_g", "large_strip_count", "small_strip_weight_g", "small_strip_count", "forming_material_weight_g") if hasattr(product, k)}
     visible_groups = groups[:20]
     review_groups = {g.pk:g for g in [*visible_groups, *([preferred] if preferred else [])] if g.status == "GENERATED"}
@@ -325,6 +326,7 @@ def context(params, user):
             "standards": [standard_data(s) for s in standards], "auto_standard_id": chosen.pk if chosen and chosen.status == "ACTIVE" and all(c["resolved_by_standard"] for c in conflicts) else None,
             "criteria": [criterion_data(c) for c in source_rows(product, orders)[:50]],
             "criteria_count": len(source_rows(product, orders)), "conflicts": conflicts,
+            "paper_inspection_options": ci.optional_paper_items(paper_inspection),
             "raw_process_reference": process,
             "paper_material_defaults": paper_material(product, run, compact=True),
             "suggestion_id": OrderCardPreparation.objects.filter(order__in=orders).values_list("pk", flat=True).first(),
@@ -470,6 +472,10 @@ def build_plan(data, exclude=None):
     plan = s.group_plan(body, separate_customer_reference=True)
     plan["snapshot"]["orders"] = [card_order(o, inspections) for o in orders]
     plan["snapshot"]["customer_inspections"] = ci.card_payloads(orders, inspections)
+    documents = plan["snapshot"]["customer_inspections"]
+    if "paper_inspection_items" in data or ci.frozen_selection(documents) is not None:
+        defaults = (standard.snapshot.get("packaging", {}).get("paper_inspection_items", []) if standard else [])
+        plan["snapshot"]["paper_inspection_items"] = ci.paper_items(data.get("paper_inspection_items", defaults), documents)
     plan["snapshot"]["template"] = s.current_template()
     material_fields = data.get("paper_material")
     plan["snapshot"]["paper_material"] = paper_material(product, run, material_fields, compact=True)

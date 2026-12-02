@@ -397,6 +397,10 @@ def _save_standard(data, user, key, product):
     metadata = prep.standard_metadata(data) if prep.enabled() else {}
     if customer_reference:
         metadata["customer_reference"] = {**customer_reference, "selection": document["selection"]}
+        if "paper_inspection_items" in metadata["packaging"]:
+            paper_defaults = ci.paper_items(metadata["packaging"].pop("paper_inspection_items"), [document])
+            if paper_defaults:
+                metadata["packaging"]["paper_inspection_items"] = paper_defaults
         metadata["applicability"]["customer_product_no"] = customer_reference["project_no"]
         if document["selection"]["molding"]:
             metadata["route"]["molding"] = True
@@ -628,6 +632,14 @@ def generate_group(group, user, expected_revision=None):
     snapshot["template"] = {**snapshot["template"], "renderer": renderer, "version": publication.version if publication else "草稿"}
     snapshot["confirmed_by"] = user.pk
     if prep.enabled():
+        # Old drafts have never issued paper. Start with no optional items
+        # unless the operator has saved a selection. Generated groups returned
+        # above keep their original rendering and frozen history.
+        documents = snapshot.get("customer_inspections", [])
+        if ci.frozen_selection(documents) is not None:
+            snapshot["paper_inspection_items"] = ci.paper_items(
+                snapshot.get("paper_inspection_items", snapshot.get("packaging", {}).get("paper_inspection_items", [])),
+                documents)
         old_material = snapshot.get("paper_material", {})
         if "weight_g" not in old_material:
             # A draft has not issued any cards yet. Keep its saved length but

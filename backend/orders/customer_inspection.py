@@ -117,6 +117,27 @@ def frozen_selection(documents):
     return documents[0]["selection"]
 
 
+def paper_item_id(row):
+    return f"{row['category']}:{row['key']}"
+
+
+def optional_paper_items(selected):
+    if selected is None:
+        return []
+    return [{**r, "id": paper_item_id(r)} for r in (*selected["molding"], *selected["finished"]) if r["key"] != "HD"]
+
+
+def paper_items(data, documents):
+    """Only a known category/item pair can be opted into the new paper."""
+    if (not isinstance(data, list) or len(data) > 200 or any(not isinstance(v, str) for v in data)
+            or len(set(data)) != len(data)):
+        raise ValidationError({"paper_inspection_items": "请重新选择本次纸卡检验项目，不能重复。"})
+    allowed = [row["id"] for row in optional_paper_items(frozen_selection(documents))]
+    if not set(data).issubset(allowed):
+        raise ValidationError({"paper_inspection_items": "纸卡项目已变化，请按订单原表重新选择；适用硬度自动打印。"})
+    return [key for key in allowed if key in data]
+
+
 _SPAN = r"(?P<lo>\d{1,6}(?:\.\d{1,4})?)(?:\s*[-~～—–至]\s*(?P<hi>\d{1,6}(?:\.\d{1,4})?))?"
 
 

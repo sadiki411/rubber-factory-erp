@@ -210,7 +210,25 @@ class CustomerInspectionTests(APITestCase):
         self.assertTrue(axis["follow_package"])
         self.assertEqual((axis["lower"], axis["upper"], axis["provenance"]["category"]), ("2.8", "3.2", "2001"))
         self.assertEqual(self.client.post(f"{path}{resp.data['id']}/activate/", {}, format="json").status_code, 200)
-        group = prep.save_draft({"product_id":order.product_specification_id,"order_id":order.pk,"order_plan":True,"standard_id":resp.data["id"],"planned_molds":80,"request_key":uuid.uuid4().hex}, self.user)
+        options = prep.context({"order_id":order.pk,"order_plan":True}, self.user)["paper_inspection_options"]
+        self.assertEqual({r["id"] for r in options}, {"2001:C/S-A", "6001:C/S-A", "2001:FLASHT", "2001:MISMATCH", "2001:FLASH", "6001:FLASHLEN"})
+        body = {"product_id":order.product_specification_id,"order_id":order.pk,"order_plan":True,"standard_id":resp.data["id"],"planned_molds":80}
+        for wrong in (["2001:HD"], ["6001:FLASHT"], ["2001:FLASH", "2001:FLASH"]):
+            invalid = self.client.post("/api/flow-cards/groups/preview/", {**body,"paper_inspection_items":wrong}, format="json")
+            self.assertEqual(invalid.status_code, 400, invalid.data)
+        group = prep.save_draft({**body,"request_key":uuid.uuid4().hex}, self.user)
+        self.assertEqual(group.snapshot["paper_inspection_items"], [])
+        group = services.generate_group(group, self.user)
+        first = group.cards.first()
+        with patch("reportlab.pdfgen.canvas.Canvas.drawString", autospec=True) as draw:
+            render_cards([(first, 0)])
+        initial_labels = [str(c.args[3]) for c in draw.call_args_list]
+        self.assertIn("61～65 度", initial_labels)
+        self.assertIn("烤后硬度（6001）  61～69 度", initial_labels)
+        self.assertFalse(any(x in v for x in ("C/S-A", "FLASHLEN", "MISMATCH", "FLASHT") for v in initial_labels), initial_labels)
+        # Select the finished dimension without also printing the same code in 2001.
+        group = prep.save_draft({**body,"request_key":uuid.uuid4().hex,"append_confirmed":True,
+                                 "paper_inspection_items":["6001:C/S-A","6001:FLASHLEN"]}, self.user)
         group = services.generate_group(group, self.user)
         with patch("reportlab.pdfgen.canvas.Canvas.drawString", autospec=True) as draw:
             render_cards([(group.cards.first(), 0)])
@@ -218,9 +236,17 @@ class CustomerInspectionTests(APITestCase):
         self.assertIn("成型后硬度", labels)
         self.assertIn("61～65 度", labels)
         self.assertIn("烤后硬度（6001）  61～69 度", labels)
-        self.assertIn("2.8～3.2 mm", labels)
+        self.assertNotIn("2.8～3.2 mm", labels)
         self.assertTrue(any("2.9～3.1 mm" in v for v in labels), labels)
         self.assertTrue(any("FLASHLEN" in v and "≤ 0.24 mm" in v for v in labels), labels)
+        self.assertFalse(any("MISMATCH" in v or "FLASHT" in v for v in labels), labels)
+        # A card issued in the previous release had no print selection key.
+        legacy = deepcopy(first.group.snapshot)
+        legacy.pop("paper_inspection_items")
+        first.group.snapshot = legacy
+        with patch("reportlab.pdfgen.canvas.Canvas.drawString", autospec=True) as draw:
+            render_cards([(first, 1)])
+        self.assertTrue(any("MISMATCH" in str(c.args[3]) for c in draw.call_args_list))
 
     def test_conflicts_do_not_fall_back_between_categories(self):
         def row(category, item, hi, customer="J", project="XP"):
@@ -244,6 +270,21 @@ class CustomerInspectionTests(APITestCase):
         for category, baked, expected in (("2001", True, ["MOLDING_HARDNESS"]), ("6001", True, ["BAKED_HARDNESS"]), ("6001", False, [])):
             result = ci.selection(ci.build_snapshot([row(category,"HD","62")], {}))
             self.assertEqual([stage for _, stage in ci.measurement_rows(result, baked=baked)], expected)
+
+    def test_order_standard_print_defaults_can_be_cleared_for_one_draft(self):
+        order, _, _ = self.order()
+        self.grant()
+        data = self.read(order)
+        self.assertEqual(self.client.post(self.endpoint(order), {"action":"confirm", "digest":data["digest"]}).status_code, 200)
+        path = "/api/flow-cards/standards/"
+        body = self.adoption_body(order, data, packaging={"simple_entry":True, "paper_inspection_items":["2001:FLASH"]})
+        saved = self.client.post(path, body, format="json")
+        self.assertEqual(saved.status_code, 201, saved.data)
+        self.assertEqual(self.client.post(f"{path}{saved.data['id']}/activate/", {}).status_code, 200)
+        opts = {"product_id":order.product_specification_id, "order_id":order.pk, "order_plan":True, "planned_molds":80}
+        self.assertEqual(prep.build_plan(opts)["snapshot"]["paper_inspection_items"], ["2001:FLASH"])
+        self.assertEqual(prep.build_plan({**opts, "paper_inspection_items":[]})["snapshot"]["paper_inspection_items"], [])
+        self.assertEqual(prep.build_plan(opts)["snapshot"]["packaging"]["paper_inspection_items"], ["2001:FLASH"])
 
     def test_old_policy_draft_must_be_refreshed_but_legacy_pdf_stays_frozen(self):
         order, _, _ = self.order()

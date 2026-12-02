@@ -1,5 +1,5 @@
 import { apiFetch, ApiError } from './api/client'
-import type { CustomerInspection } from './customerInspection'
+import type { CustomerInspection, CustomerInspectionSelection, PaperInspectionOption } from './customerInspection'
 
 export type PaperMaterial = { actual_material_length?: string; weight_g?: string; weight_source?: string; length_source?: string; weight_reference?: string; large_strip_weight_g?: string; small_strip_weight_g?: string }
 
@@ -11,6 +11,7 @@ export type FlowSnapshot = {
   effective_cavities?: number | null; confirmed_total_cavities?: number | null
   diagram_id?: number | null; whole_mold: string
   paper_material?: PaperMaterial
+  paper_inspection_items?: string[]
   whole_mold_basis?: string; cavities_basis?: string; material_evidence?: string; requirements_review?: string; appearance?: Array<{ id: number; name: string }>
   template: { version: string | number }
   process_overrides?: Record<string, Record<string, unknown>>
@@ -37,7 +38,7 @@ export function flowLimitText(c: Partial<Criterion>) {
 export type TemplateStatus = { renderer: string; version: string | number; published: boolean; write_enabled: boolean; history: Array<{ renderer: string; version: number; confirmation: string; created_at: string }> }
 export type FlowGroup = { id: string; product_id: number; run_id: number | null; planned_molds: number | null; molds_per_card: number; whole_mold: string; plan_basis: string; status: string; snapshot: FlowSnapshot; request_key: string }
 export type PreparationGroup = FlowGroup & { revision: number; range_start: number | null; range_end: number | null; updated_at: string; updated_by: number | null }
-export type PreparationStandard = FlowContext['standards'][number] & { status: string; customer_key: string; source_kind: string; applicable_order_id: number | null; scope: string; snapshot: FlowContext['standards'][number]['snapshot'] & { import_source?: Record<string, unknown>; customer_reference?: {key:string}; applicability?: Record<string, unknown>; route?: Record<string, boolean>; packaging?: {molds_per_card?: number; patrol_every_molds?: number; temperature_plan?:FlowSnapshot['temperature_plan']}; process_parameters?: Record<string, {state: string; lower?: string; upper?: string; value?: string; unit?: string; source?: string; raw_text?: string}> } }
+export type PreparationStandard = FlowContext['standards'][number] & { status: string; customer_key: string; source_kind: string; applicable_order_id: number | null; scope: string; snapshot: FlowContext['standards'][number]['snapshot'] & { import_source?: Record<string, unknown>; customer_reference?: {key:string;selection?:CustomerInspectionSelection}; applicability?: Record<string, unknown>; route?: Record<string, boolean>; packaging?: {molds_per_card?: number; patrol_every_molds?: number; temperature_plan?:FlowSnapshot['temperature_plan']; paper_inspection_items?:string[]}; process_parameters?: Record<string, {state: string; lower?: string; upper?: string; value?: string; unit?: string; source?: string; raw_text?: string}> } }
 export type PreparationSource = FlowContext['criteria'][number] & { order_id: number | null; customer: string; category?:string; source_file: string; source_url?: string | null; source_batch_id: string | null; source_sheet: string; source_row: number | null; version: string; stage?: string; raw_data?: Record<string, unknown>; customer_order_source?: boolean }
 export type PreparationContext = Omit<FlowContext, 'standards' | 'criteria' | 'existing_groups'> & {
   guidance?: PreparationGuidance[]
@@ -51,6 +52,7 @@ export type PreparationContext = Omit<FlowContext, 'standards' | 'criteria' | 'e
   missing: string[]; auto_standard_id: number | null; conflicts: Array<{key: string; name: string; stage: string; sources: PreparationSource[]; selected_ids: number[]; missing_order_ids: number[]}>; suggestion_id: number | null
   criteria_count?: number
   paper_material_defaults?: PaperMaterial
+  paper_inspection_options?: PaperInspectionOption[]
 }
 export type PreparationGuidance = {key:string;label:string;value:string;state:string;instruction?:string;warning?:string;raw_reference?:string;owner:string}
 export type PlanPreview = {count:number;tail_molds:number|null;planned_molds:number|null;card_molds?:number[];snapshot?:{plan_basis?:string;batch_estimate?:FlowSnapshot['batch_estimate']}}

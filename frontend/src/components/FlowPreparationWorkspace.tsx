@@ -9,6 +9,7 @@ import { ProductStandardEditor as StandardEditor } from './ProductStandardEditor
 import { PreparationGuidancePanel } from './PreparationGuidancePanel'
 import { FlowPrintLayout, FlowPrintPreview } from './FlowPrintLayout'
 import { FlowAppearancePicker } from './FlowAppearancePicker'
+import { OptionalPaperInspection } from './OptionalPaperInspection'
 import { OrderCustomerInspectionPanel } from './CustomerInspectionPanel'
 import { customerInspectionApi, type CustomerInspection } from '../customerInspection'
 import { FlowVoidDialog } from './FlowPrintResults'
@@ -56,6 +57,8 @@ export function FlowPreparationWorkspace({ data, refresh, lookup, settings, prin
   const [printPage,setPrintPage] = useState(1)
   const [voiding,setVoiding] = useState<FlowCard[]>()
   const init = useRef('')
+  const paperItemsPicked = useRef(false)
+  const paperInspectionOptions = data.paper_inspection_options || []
   const contextKey = `${data.product.id}:${data.run_id}:${data.order_ids.join(',')}`
   const directBatch = !data.run_id && data.order_ids.length>1
   const hasIssued = group?.status==='GENERATED'||group?.status==='VOID'
@@ -89,6 +92,8 @@ export function FlowPreparationWorkspace({ data, refresh, lookup, settings, prin
     }})
     form.setFieldValue('temperature_plan',g?.snapshot.temperature_plan||s?.snapshot.packaging?.temperature_plan||{mode:'PENDING'})
     form.setFieldValue('appearance_ids', (snapshot?.appearance ?? s?.snapshot.appearance ?? data.appearance.slice(0,4)).map(a=>a.id))
+    paperItemsPicked.current = snapshot?.paper_inspection_items !== undefined
+    form.setFieldValue('paper_inspection_items', snapshot?.paper_inspection_items ?? s?.snapshot.packaging?.paper_inspection_items ?? [])
   }, [data, form, clearSamples])
   useEffect(() => {if(init.current !== contextKey) {init.current=contextKey; queueMicrotask(() => applyGroup(data.preferred_group))}},[contextKey,data,applyGroup])
   const standardId = Form.useWatch('standard_id',form)
@@ -98,9 +103,13 @@ export function FlowPreparationWorkspace({ data, refresh, lookup, settings, prin
   const total = allocation.reduce<number>((sum,value)=>sum+(Number(value)||0),0)
   const validPlan = allocation.length>0 && allocation.length<=500 && allocation.every(v=>Number.isInteger(v)&&Number(v)>0&&Number(v)<=100000) && total===molds
   const standard = standards.find((s) => s.id === (group?.status==='GENERATED'?group.snapshot.standard?.id:standardId))
+  const applyPaperDefaults = (row?: PreparationStandard) => {
+    if(!paperItemsPicked.current) form.setFieldValue('paper_inspection_items',row?.snapshot.packaging?.paper_inspection_items || [])
+  }
   const adoptActivated=(row:PreparationStandard)=>{
     setActivated(row);setPreview(undefined);clearSamples()
     if(group?.status!=='GENERATED') {
+      applyPaperDefaults(row)
       form.setFieldsValue({standard_id:row.id,whole_mold:row.whole_mold,temperature_plan:row.snapshot.packaging?.temperature_plan||{mode:'PENDING'},
         appearance_ids:row.snapshot.appearance?.map(a=>a.id)})
     }
@@ -214,7 +223,7 @@ export function FlowPreparationWorkspace({ data, refresh, lookup, settings, prin
       {(data.available_ranges.length>0 || !data.run_id) && <Button onClick={()=>applyGroup(null)}>{group.status==='VOID'?'重新准备并制卡':data.run_id?'明确追加未覆盖模段':'确有另一批：另建预计生产计划'}</Button>}
       {voiding&&<FlowVoidDialog cards={voiding} close={()=>setVoiding(undefined)} changed={()=>void voidChanged()} />}
     </Card>:<Card title="分卡结果 / 保存本次准备">
-      <Form form={form} layout="vertical" onValuesChange={(changed,values)=>{setPreview(undefined);clearSamples();if('planned_molds' in changed || 'molds_per_card' in changed) form.setFieldValue('card_molds',splitPlannedMolds(values.planned_molds,values.molds_per_card))}}>
+      <Form form={form} layout="vertical" onValuesChange={(changed,values)=>{setPreview(undefined);clearSamples();if('paper_inspection_items' in changed) paperItemsPicked.current=true;if('planned_molds' in changed || 'molds_per_card' in changed) form.setFieldValue('card_molds',splitPlannedMolds(values.planned_molds,values.molds_per_card))}}>
       <Card id="flow-paper-material" size="small" title="本次纸卡 · 实际料长与料重" style={{marginBottom:16,scrollMarginTop:70}}>
         <Typography.Paragraph>可直接填写或改本次值，不回写产品资料。留空则纸卡上留空。</Typography.Paragraph>
         {data.paper_material_defaults?.weight_reference && <Alert type="warning" title={`产品资料实际料重原文：${data.paper_material_defaults.weight_reference}`} description="不是可直接带入的克重格式，请核对后填写本次值。" />}
@@ -240,13 +249,17 @@ export function FlowPreparationWorkspace({ data, refresh, lookup, settings, prin
       </Card>}
       {directBatch&&!standard&&<Alert type="warning" title="没有适用的生效标准：可以试算、保存准备，暂不能正式发卡" />}
       <div className="flow-form-grid">
-        <Form.Item name="standard_id" label="本次制卡采用的标准"><Select allowClear disabled={addingAppearance} options={standards.filter((s)=>s.status==='ACTIVE'||s.status==='DRAFT').map((s)=>({value:s.id,label:`${s.customer_key||'通用'} v${s.version} · ${STATE[s.status as keyof typeof STATE]} · ${s.source}`}))} onChange={(id)=>{const s=standards.find((s)=>s.id===id);if(s)form.setFieldsValue({whole_mold:s.whole_mold,molds_per_card:s.snapshot.packaging?.molds_per_card||100,card_molds:splitPlannedMolds(molds,s.snapshot.packaging?.molds_per_card||100),temperature_plan:s.snapshot.packaging?.temperature_plan||{mode:'PENDING'},appearance_ids:s.snapshot.appearance?.map(a=>a.id)})}} /></Form.Item>
+        <Form.Item name="standard_id" label="本次制卡采用的标准"><Select allowClear disabled={addingAppearance} options={standards.filter((s)=>s.status==='ACTIVE'||s.status==='DRAFT').map((s)=>({value:s.id,label:`${s.customer_key||'通用'} v${s.version} · ${STATE[s.status as keyof typeof STATE]} · ${s.source}`}))} onChange={(id)=>{const s=standards.find((s)=>s.id===id);applyPaperDefaults(s);if(s)form.setFieldsValue({whole_mold:s.whole_mold,molds_per_card:s.snapshot.packaging?.molds_per_card||100,card_molds:splitPlannedMolds(molds,s.snapshot.packaging?.molds_per_card||100),temperature_plan:s.snapshot.packaging?.temperature_plan||{mode:'PENDING'},appearance_ids:s.snapshot.appearance?.map(a=>a.id)})}} /></Form.Item>
         {data.run_id && <Form.Item name="range_start" label="本次起始模号"><InputNumber min={1} precision={0} /></Form.Item>}
         <Form.Item name="planned_molds" label="本次预计生产模数"><InputNumber min={1} max={10000000} precision={0} placeholder="例如360模" /></Form.Item>
         <Form.Item name="molds_per_card" label="默认每张卡模数（自动分卡）" rules={[{required:true}]}><InputNumber min={1} max={100000} precision={0} /></Form.Item>
         <Form.Item name="diagram_id" label="本副实物模具的定点图（可空）"><Select allowClear options={data.diagrams.map((d)=>({value:d.id,label:`v${d.version} · ${d.direction}`}))} /></Form.Item>
         <Form.Item name="whole_mold" hidden><Input /></Form.Item>
       </div>
+      {!!paperInspectionOptions.length&&<Card size="small" title="本次纸卡 · 选印检验项目" style={{marginBottom:16}}>
+        <OptionalPaperInspection name="paper_inspection_items" options={paperInspectionOptions} disabled={disabled||busy} />
+        <Typography.Text type="secondary">只影响本次纸卡；不改制卡标准默认项。</Typography.Text>
+      </Card>}
       {(!standard || standard.snapshot.route?.patrol !== false) && <Card size="small" title="本次纸卡 · 外观检查" style={{marginBottom:16}}>
         <FlowAppearancePicker items={data.appearance} inherited={group?.snapshot.appearance || standard?.snapshot.appearance}
           disabled={disabled||busy} canAdd={canEdit} changed={()=>{setPreview(undefined);clearSamples();refresh()}} saving={setAddingAppearance} />

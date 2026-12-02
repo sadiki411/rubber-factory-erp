@@ -75,6 +75,21 @@ describe('server preparation workspace',{timeout:30000},()=>{
     expect(await screen.findByLabelText('第4张预计模数')).toHaveValue('70')
     expect(screen.getByLabelText('本次预计生产模数')).toHaveValue('360')
   })
+  it('changes only this card group print selection and can turn a default off',async()=>{
+    const withDefault={...standard,snapshot:{...standard.snapshot,packaging:{...standard.snapshot.packaging,paper_inspection_items:['2001:FLASHT']}}}
+    const option=(category:string, key:string, upper:string)=>({id:category+':'+key,category,key,item:key,
+      customer_code:'J',project_no:'SYNTH',version:'1',lower:'0',upper,unit:'mm',row:1,sheet:'原表',file:'合成',batch:''})
+    await act(async()=>{mount({...data,standards:[withDefault],paper_inspection_options:[option('2001','FLASHT','0.2'),option('6001','FLASHT','0.3')]})})
+    const forming=screen.getByRole('checkbox',{name:/0～0.2 mm/})
+    const finished=screen.getByRole('checkbox',{name:/0～0.3 mm/})
+    expect(forming).toBeChecked()
+    expect(finished).not.toBeChecked()
+    fireEvent.click(forming)
+    fireEvent.click(finished)
+    fireEvent.click(screen.getByRole('button',{name:'保存本次准备'}))
+    await waitFor(()=>expect(flowApi.create).toHaveBeenCalledWith(expect.objectContaining({paper_inspection_items:['6001:FLASHT']})))
+    expect(withDefault.snapshot.packaging.paper_inspection_items).toEqual(['2001:FLASHT'])
+  })
   it('shows frozen original standard without the unrelated new-plan missing warning',async()=>{
     mount({...data,preferred_group:{...draft,status:'GENERATED'},auto_standard_id:null,missing:['唯一适用的生效标准']})
     expect(await screen.findByText(/已发 3 张/)).toBeInTheDocument()
