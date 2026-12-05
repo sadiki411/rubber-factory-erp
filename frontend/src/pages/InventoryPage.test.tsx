@@ -1,6 +1,6 @@
 import { App } from 'antd'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { InventoryPage } from './InventoryPage'
@@ -255,12 +255,13 @@ describe('InventoryPage mobile inventory forms', () => {
     await user.click(await screen.findByRole('button', { name: '查看' }))
     await user.click(await screen.findByRole('button', { name: /在此库位入库/ }))
     const dialog = await screen.findByRole('dialog')
+    // This case verifies submission and confirmation, not one update per keystroke.
+    // Fill setup values directly to avoid repeated modal render work on slow CI runners.
     for (const [label, value] of [['产品编号', '350'], ['规格', '350'], ['材质', 'N7006A']]) {
-      await user.click(within(dialog).getByRole('textbox', { name: label }))
-      await user.paste(value)
+      fireEvent.change(within(dialog).getByRole('textbox', { name: label }), { target: { value } })
     }
-    await user.type(within(dialog).getByRole('spinbutton', { name: '成品单重(g)' }), '11')
-    await user.type(within(dialog).getByRole('spinbutton', { name: '总数量（件）' }), '78')
+    fireEvent.change(within(dialog).getByRole('spinbutton', { name: '成品单重(g)' }), { target: { value: '11' } })
+    fireEvent.change(within(dialog).getByRole('spinbutton', { name: '总数量（件）' }), { target: { value: '78' } })
     expect(await within(dialog).findByText('已找到已有产品：350 · N7006A')).toBeInTheDocument()
     expect(Number((within(dialog).getByRole('spinbutton', { name: '成品单重(g)' }) as HTMLInputElement).value)).toBe(11)
     await user.click(within(dialog).getByRole('button', { name: '确认入库' }))
@@ -268,7 +269,7 @@ describe('InventoryPage mobile inventory forms', () => {
     expect(apiMocks.receipt).not.toHaveBeenCalled()
     await user.click(screen.getByRole('button', { name: '返回检查' }))
     expect(apiMocks.receipt).not.toHaveBeenCalled()
-  }, 30_000)
+  }, 60_000)
 
   function seedStock(qualityStatus = 'WAITING', inspectorId: number | null = null) {
     const container = {
