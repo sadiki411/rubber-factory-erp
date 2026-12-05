@@ -422,6 +422,9 @@ button, input, textarea, select { font: inherit; }
 .business-mobile-grid span { min-width: 0; display: flex; flex-direction: column; gap: 3px; padding: 9px; border-radius: 9px; background: #f4f8f6; }
 .business-mobile-grid small { color: #728680; }
 .business-mobile-grid b { color: #244f45; overflow-wrap: anywhere; }
+.order-quantity { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+.order-quantity small { color: #526760; }
+.order-quantity-pairing { color: #743f00; background: #fff4d6; padding: 1px 5px; border-radius: 4px; font-size: 12px; }
 .order-mobile-statuses { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 5px; }
 .order-mobile-statuses span { display: flex; align-items: center; gap: 5px; }
 .order-mobile-statuses small { color: #728680; }

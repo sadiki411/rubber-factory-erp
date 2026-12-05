@@ -56,6 +56,48 @@ function exactOrderValue(value: unknown, suffix = '') {
   return value === null || value === undefined || value === '' ? '未登记' : `${typeof value === 'number' ? value.toLocaleString('zh-CN') : String(value)}${suffix}`
 }
 
+function cavityCount(value?: string) {
+  // A legacy range or note is not a confirmed count. Accept a single integer
+  // with common saved formats such as 16孔, １６ or 16.0.
+  const match = value?.normalize('NFKC').trim().match(/^(\d+)(?:\.0+)?\s*孔?$/)
+  if (!match) return null
+  const count = Number(match[1])
+  return Number.isSafeInteger(count) && count > 0 ? count : null
+}
+
+function cavityText(label: string, count: number | null, raw?: string) {
+  if (count !== null) return `${label} ${exactOrderValue(count, ' 孔')}`
+  return `${label}孔${raw?.trim() ? '待核' : '未登记'}`
+}
+
+function OrderQuantity({ order, label = false }: { order: Order; label?: boolean }) {
+  const product = order.product_specification
+  const total = cavityCount(product?.total_cavities)
+  const effective = cavityCount(product?.effective_cavities)
+  const inconsistent = total !== null && effective !== null && effective > total
+  const remaining = order.production_remaining_quantity
+  const pending = order.status === 'OPEN' && order.production_required !== false && !order.production_target_reached
+    && !['NOT_REQUIRED', 'DELIVERY_COMPLETE', 'PRODUCTION_COMPLETE', 'CANCELLED'].includes(order.production_requirement_status || '')
+  // Use the API's per-order production balance (not the unshipped quantity).
+  // Multiplying by integer 105, then dividing by 100 avoids floating-point
+  // round-up on exact multiples when applying the 5% planning allowance.
+  const molds = pending && typeof remaining === 'number' && Number.isSafeInteger(remaining) && remaining > 0
+    && effective !== null && !inconsistent ? Math.ceil(remaining * 105 / (effective * 100)) : null
+
+  return (
+    <span className="order-quantity">
+      {label && <small>订单量</small>}
+      <b>{exactOrderValue(order.order_quantity, ' 件')}</b>
+      <small>{product ? `${cavityText('总', total, product.total_cavities)} · ${cavityText('有效', effective, product.effective_cavities)}` : '未关联产品资料'}</small>
+      {inconsistent && <small>有效孔超过总孔，待核</small>}
+      {molds !== null && <><b>还需 {exactOrderValue(molds, ' 模')}</b><small>含 5% 不良预留</small></>}
+      {total === 16 && (pending && remaining !== 0
+        ? <strong className="order-quantity-pairing">16 孔 · 注意上机搭配</strong>
+        : <small>16 孔模具</small>)}
+    </span>
+  )
+}
+
 function formattedTimestamp(value?: string | null) {
   if (!value) return '未登记'
   const parsed = dayjs(value).utcOffset(8)
@@ -233,7 +275,7 @@ export function OrdersPage() {
       sortOrder: orderingLevels[0] === 'due_date' ? 'ascend' : orderingLevels[0] === '-due_date' ? 'descend' : null,
       render: (value) => value || <Tag color="warning">无交期</Tag>,
     },
-    { title: '订单量', dataIndex: 'order_quantity', width: 95, render: (value) => exactOrderValue(value) },
+    { title: '订单量', dataIndex: 'order_quantity', width: 162, render: (_, row) => <OrderQuantity order={row} /> },
     { title: '库存', key: 'inventory', width: 145, render: (_, row) => <span>{exactOrderValue(row.inventory_available_quantity)} 件可用<br /><Typography.Text type="secondary">待检 {exactOrderValue(row.inventory_waiting_inspection_quantity)} · 合计 {exactOrderValue(row.inventory_total_quantity)}</Typography.Text></span> },
     { title: '胶料用量', dataIndex: 'required_material_kg', width: 115, render: (value) => exactOrderValue(value, ' kg') },
     { title: '已发胶料', key: 'received_material', width: 130, render: (_, row) => <span>{exactOrderValue(row.received_material_kg, ' kg')}<br /><Typography.Text type="secondary">差额 {exactOrderValue(row.material_gap_kg, ' kg')}</Typography.Text></span> },
@@ -356,7 +398,7 @@ export function OrdersPage() {
                       <span><small>规格</small><b>{record.specification || '-'}</b></span>
                       <span><small>胶料</small><b>{record.material || '-'}</b></span>
                       <span><small>交期</small><b>{record.due_date || '未登记'}</b></span>
-                      <span><small>订单量</small><b>{exactOrderValue(record.order_quantity)}</b></span>
+                      <OrderQuantity order={record} label />
                       <span><small>库存</small><b>可用 {exactOrderValue(record.inventory_available_quantity)} · 待检 {exactOrderValue(record.inventory_waiting_inspection_quantity)}</b></span>
                       <span><small>胶料用量</small><b>{exactOrderValue(record.required_material_kg, ' kg')}</b></span>
                       <span><small>已发胶料</small><b>{exactOrderValue(record.received_material_kg, ' kg')}</b></span>

@@ -6,6 +6,7 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rest_framework.test import APITestCase
 
+from orders.models import ProductSpecification
 from orders.services import production_totals_by_order
 from production.models import ProductionDailyLog, ProductionRun, ProductionRunOrder
 from quality.models import QualityEmployee, QualityOrder, QualityShipment
@@ -125,6 +126,24 @@ class ProductionRequirementFilterTests(APITestCase):
         detail = self.client.get(f"/api/orders/orders/{order.pk}/").json()
         for field in ("produced_quantity", "production_run_count", "production_requirement_status"):
             self.assertEqual(data[field], detail[field])
+
+    def test_order_list_exposes_linked_cavity_counts_without_guessing_or_changing_production(self):
+        product = ProductSpecification.objects.create(
+            specification="FILTER-SPEC", material="NBR", total_cavities="16孔", effective_cavities="14",
+        )
+        linked = self.order("LINKED-CAVITIES", order_quantity=10_000, product_specification=product)
+        unlinked = self.order("UNLINKED-CAVITIES")
+        self.create_run(linked, 400)  # Earlier logs retain their own 10-cavity snapshot.
+
+        rows = {row["id"]: row for row in self.filtered("true")["results"]}
+        row = rows[linked.pk]
+        self.assertEqual(row["product_specification"]["id"], product.pk)
+        self.assertEqual(row["product_specification"]["total_cavities"], "16孔")
+        self.assertEqual(row["product_specification"]["effective_cavities"], "14")
+        self.assertEqual(row["order_quantity"], 10_000)
+        self.assertEqual(row["produced_quantity"], 4_000)
+        self.assertEqual(row["production_remaining_quantity"], 6_000)
+        self.assertIsNone(rows[unlinked.pk]["product_specification"])
 
     def test_log_correction_changes_filter_without_rewriting_order_flag(self):
         order = self.order("CORRECTION")

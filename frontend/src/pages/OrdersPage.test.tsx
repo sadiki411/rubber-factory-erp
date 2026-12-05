@@ -1,7 +1,8 @@
 import { App, Grid } from 'antd'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import type { Order } from '../types'
 import { OrdersPage } from './OrdersPage'
 
 const apiMocks = vi.hoisted(() => ({ listOrders: vi.fn(), listReceipts: vi.fn() }))
@@ -237,10 +238,62 @@ describe('order server pagination and table navigation', () => {
     expect(screen.queryByText('TEST-ORDER-001 / 5')).not.toBeInTheDocument()
   })
 
+  it.each([false, true])('shows cavity counts and plans molds only from effective cavities and the production balance (mobile: %s)', async (mobile) => {
+    vi.mocked(Grid.useBreakpoint).mockReturnValue({ md: !mobile, lg: !mobile, xl: !mobile })
+    const product = (total_cavities: string, effective_cavities: string) => ({
+      id: 1, product_name: '合成产品', is_active: true, total_cavities, effective_cavities,
+    })
+    const cases: Partial<Order>[] = [
+      { product_specification: product('１６孔', '14.0') },
+      { product_specification: product('16', '') },
+      { product_specification: product('', '16') },
+      { product_specification: product('16', '14/16') },
+      { product_specification: product('16', '18') },
+      { product_specification: null },
+      { product_specification: product('16', '0') },
+      { product_specification: product('16', '14'), production_remaining_quantity: undefined },
+      { product_specification: product('16', '14'), production_remaining_quantity: 0, production_requirement_status: 'DELIVERY_COMPLETE' },
+      { product_specification: product('16', '14'), production_remaining_quantity: 0, production_requirement_status: 'PRODUCTION_COMPLETE' },
+      { product_specification: product('16', '14'), production_remaining_quantity: 1 },
+    ]
+    apiMocks.listOrders.mockResolvedValue({ count: cases.length, next: null, previous: null,
+      results: cases.map((fields, index) => ({ ...pageResponse().results[index], order_quantity: 10_001,
+        produced_quantity: 4_001, weighted_remaining_quantity: 900, production_remaining_quantity: 6_000,
+        ...fields,
+      })),
+    })
+    renderPage()
+    await screen.findByText('TEST-ORDER-001 / 5')
+    const quantity = (index: number) => within(document.querySelectorAll<HTMLElement>('.order-quantity')[index])
+    expect(quantity(0).getByText('10,001 件')).toBeInTheDocument()
+    expect(quantity(0).getByText('总 16 孔 · 有效 14 孔')).toBeInTheDocument()
+    expect(quantity(0).getByText('还需 450 模')).toBeInTheDocument()
+    expect(quantity(0).getByText('含 5% 不良预留')).toBeInTheDocument()
+    expect(quantity(0).getByText('16 孔 · 注意上机搭配')).toBeInTheDocument()
+    expect(quantity(1).getByText('总 16 孔 · 有效孔未登记')).toBeInTheDocument()
+    expect(quantity(1).getByText('16 孔 · 注意上机搭配')).toBeInTheDocument()
+    expect(quantity(2).getByText('总孔未登记 · 有效 16 孔')).toBeInTheDocument()
+    expect(quantity(2).getByText('还需 394 模')).toBeInTheDocument()
+    expect(quantity(2).queryByText(/上机搭配/)).not.toBeInTheDocument()
+    expect(quantity(3).getByText('总 16 孔 · 有效孔待核')).toBeInTheDocument()
+    expect(quantity(4).getByText('有效孔超过总孔，待核')).toBeInTheDocument()
+    expect(quantity(5).getByText('未关联产品资料')).toBeInTheDocument()
+    for (const index of [1, 3, 4, 5, 6, 7, 8, 9]) {
+      expect(quantity(index).queryByText(/还需 .* 模/)).not.toBeInTheDocument()
+    }
+    for (const index of [8, 9]) {
+      expect(quantity(index).getByText('16 孔模具')).toBeInTheDocument()
+      expect(quantity(index).queryByText(/上机搭配/)).not.toBeInTheDocument()
+    }
+    expect(quantity(10).getByText('还需 1 模')).toBeInTheDocument()
+  })
+
   it.each([false, true])('shows yield and missing-production states on completed orders (mobile: %s)', async (mobile) => {
     vi.mocked(Grid.useBreakpoint).mockReturnValue({ md: !mobile, lg: !mobile, xl: !mobile })
     apiMocks.listOrders.mockImplementation(({ status }) => Promise.resolve({ count: 2, next: null, previous: null,
       results: pageResponse().results.slice(0, 2).map((row, index) => ({ ...row, status,
+        product_specification: index === 0 ? { id: 1, product_name: '合成产品', is_active: true, total_cavities: '16', effective_cavities: '14' } : null,
+        production_remaining_quantity: 100,
         final_yield: index === 0
           ? { status: 'READY', combined: true, yield_percent: '92.50', over_100: false }
           : { status: 'NO_PRODUCTION', yield_percent: null },
@@ -252,6 +305,8 @@ describe('order server pagination and table navigation', () => {
     expect(await screen.findByText('合并良品率 92.50%')).toBeInTheDocument()
     expect(screen.getByText('未记录生产数量')).toBeInTheDocument()
     expect(screen.queryByText('0.00%')).not.toBeInTheDocument()
+    expect(screen.getByText('16 孔模具')).toBeInTheDocument()
+    expect(screen.queryByText(/上机搭配|还需 .* 模/)).not.toBeInTheDocument()
     if (!mobile) expect(screen.getByRole('columnheader', { name: '良品率' })).toBeInTheDocument()
     else expect(screen.queryByRole('table')).not.toBeInTheDocument()
   })

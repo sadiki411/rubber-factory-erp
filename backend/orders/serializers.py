@@ -278,6 +278,14 @@ class ProductSpecificationSummarySerializer(serializers.ModelSerializer):
         return weight.measured_on.isoformat() if weight and weight.measured_on else None
 
 
+class OrderProductSpecificationSummarySerializer(ProductSpecificationSummarySerializer):
+    class Meta(ProductSpecificationSummarySerializer.Meta):
+        fields = ProductSpecificationSummarySerializer.Meta.fields + [
+            "total_cavities",
+            "effective_cavities",
+        ]
+
+
 class OrderFinalYieldSerializer(serializers.Serializer):
     group_key = serializers.CharField()
     source_token = serializers.CharField()
@@ -309,7 +317,7 @@ class OrderYieldRemainderInputSerializer(serializers.Serializer):
 class BusinessOrderSerializer(AuditedModelSerializer):
     source_batch_id = serializers.UUIDField(read_only=True)
     last_source_batch_id = serializers.UUIDField(read_only=True)
-    product_specification = ProductSpecificationSummarySerializer(read_only=True)
+    product_specification = OrderProductSpecificationSummarySerializer(read_only=True)
     product_specification_id = serializers.PrimaryKeyRelatedField(
         source="product_specification",
         queryset=ProductSpecification.objects.filter(is_active=True),
