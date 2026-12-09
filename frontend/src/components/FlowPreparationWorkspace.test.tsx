@@ -53,7 +53,19 @@ describe('server preparation workspace',{timeout:30000},()=>{
     await waitFor(()=>expect(screen.getByLabelText('本次实际料长（mm）')).toHaveValue('325'))
     expect(screen.getByLabelText('本次料重（g）')).toHaveValue('')
   })
-  it('restores this-segment process adjustments without changing the master',async()=>{const process_overrides={primary_curing_time:{state:'CONFIRMED',lower:'55',upper:'60',unit:'min',source:'仅本段合成依据'}};mount({...data,preferred_group:{...draft,snapshot:{...draft.snapshot,process_overrides}}});await screen.findByText(/同一草稿ID/);fireEvent.click(screen.getByRole('button',{name:'保存本次准备'}));await waitFor(()=>expect(flowApi.create).toHaveBeenCalled());expect(vi.mocked(flowApi.create).mock.calls[0][0]).toMatchObject({process_overrides});expect(standard.snapshot).not.toHaveProperty('process_overrides')})
+  it('restores this-segment process adjustments without changing the master', async () => {
+    const process_overrides = { primary_curing_time: { state:'CONFIRMED', lower:'55', upper:'60', unit:'min', source:'仅本段合成依据' } }
+    await act(async () => {
+      mount({...data, preferred_group:{...draft, snapshot:{...draft.snapshot, process_overrides}}})
+    })
+    // The draft label can appear before all dynamically restored form fields are ready.
+    fireEvent.click(screen.getByText('填写或调整本次工艺（一次加硫、洒油等）'))
+    expect(await screen.findByDisplayValue('仅本段合成依据')).toBeVisible()
+    expect(screen.getByLabelText('第3张预计模数')).toHaveValue('1')
+    await act(async () => { fireEvent.click(screen.getByRole('button',{name:'保存本次准备'})) })
+    await waitFor(() => expect(flowApi.create).toHaveBeenCalledWith(expect.objectContaining({process_overrides})))
+    expect(standard.snapshot).not.toHaveProperty('process_overrides')
+  })
   it('readonly can inspect sources and preview, but cannot save or generate',async()=>{mount(data,true);await screen.findByLabelText('第3张预计模数');const preview=await screen.findByRole('button',{name:'预览（不保存，只读可用）'});expect(preview).toBeEnabled();expect(screen.getByRole('button',{name:'保存本次准备'})).toBeDisabled();fireEvent.click(screen.getByRole('button',{name:'查看产品标准'}));expect(await screen.findByText('当前只读，不能修改产品标准')).toBeInTheDocument();expect(screen.getByRole('button',{name:'保存并生效'})).toBeDisabled();fireEvent.click(screen.getByRole('button',{name:/^关\s*闭$/}));fireEvent.click(preview);await screen.findByText(/不落库预览：3张/);expect(flowApi.create).not.toHaveBeenCalled()})
   it('order accepts 360 directly, edits tail and rejects a mismatched allocation',async()=>{
     mount({...data,run_id:null,suggested_molds:null,available_ranges:[],runs:[]})
