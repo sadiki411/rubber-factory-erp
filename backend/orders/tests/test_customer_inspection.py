@@ -248,6 +248,43 @@ class CustomerInspectionTests(APITestCase):
             render_cards([(first, 1)])
         self.assertTrue(any("MISMATCH" in str(c.args[3]) for c in draw.call_args_list))
 
+    def test_unitless_optional_forming_item_stays_in_raw_source_and_does_not_block_new_cards(self):
+        order, _, _ = self.order(bake=True, extra=[("2001", "EXPANDCHK", 1, 1, None)])
+        self.grant()
+        stored = OrderInspectionSource.objects.get(order=order)
+        before = deepcopy(stored.snapshot)
+        data = self.read(order)
+        self.assertEqual(data["status"], "PENDING")  # Continue normal review of usable standards.
+        selection = data["selection"]
+        self.assertEqual(selection["problems"], [])
+        reference = selection["reference_only"][0]
+        self.assertEqual([reference[k] for k in ("key", "lower", "upper", "unit")], ["EXPANDCHK", "1", "1", ""])
+        self.assertIn("EXPANDCHK", [r["item"] for r in data["groups"][0]["rows"]])
+        confirmed = self.client.post(self.endpoint(order), {"action":"confirm", "digest":data["digest"]}, format="json")
+        self.assertEqual(confirmed.status_code, 200, confirmed.data)
+        self.assertEqual(self.read(order)["status"], "CONFIRMED")
+        body = self.adoption_body(order, data, bake={"state":"APPLICABLE", "temperature_value":"150", "minutes_value":"120"})
+        saved = self.client.post("/api/flow-cards/standards/", body, format="json")
+        self.assertEqual(saved.status_code, 201, saved.data)
+        standard = saved.data["id"]
+        self.assertEqual(self.client.post(f"/api/flow-cards/standards/{standard}/activate/", {}).status_code, 200)
+        options = prep.context({"order_id":order.pk, "order_plan":True}, self.user)["paper_inspection_options"]
+        self.assertEqual([r["id"] for r in options], ["2001:FLASH"])
+        plan = {"product_id":order.product_specification_id, "order_id":order.pk, "order_plan":True,
+                "standard_id":standard, "planned_molds":80}
+        bad = self.client.post("/api/flow-cards/groups/preview/", {**plan, "paper_inspection_items":["2001:EXPANDCHK"]}, format="json")
+        self.assertEqual(bad.status_code, 400, bad.data)
+        group = services.generate_group(prep.save_draft({**plan, "request_key":uuid.uuid4().hex}, self.user), self.user)
+        with patch("reportlab.pdfgen.canvas.Canvas.drawString", autospec=True) as draw:
+            pdf = render_cards([(group.cards.first(), 0)])
+        self.assertTrue(pdf.startswith(b"%PDF"))
+        labels = "\n".join(str(c.args[3]) for c in draw.call_args_list)
+        self.assertIn("61～65 度", labels)
+        self.assertIn("烤后硬度（6001）  61～69 度", labels)
+        self.assertNotIn("EXPANDCHK", labels)
+        stored.refresh_from_db()
+        self.assertEqual(stored.snapshot, before)
+
     def test_conflicts_do_not_fall_back_between_categories(self):
         def row(category, item, hi, customer="J", project="XP"):
             return {"category": category, "inspection_item": item, "customer": customer, "project_no": project,
@@ -270,6 +307,14 @@ class CustomerInspectionTests(APITestCase):
         for category, baked, expected in (("2001", True, ["MOLDING_HARDNESS"]), ("6001", True, ["BAKED_HARDNESS"]), ("6001", False, [])):
             result = ci.selection(ci.build_snapshot([row(category,"HD","62")], {}))
             self.assertEqual([stage for _, stage in ci.measurement_rows(result, baked=baked)], expected)
+
+        for rows in ([{**row("2001", "HD", "62"), "unit":""}],
+                     [{**row("2001", "EXPANDCHK", "49"), "unit":""}],
+                     [{**row("2001", "EXPANDCHK", "62"), "unit":""}, {**row("2001", "EXPANDCHK", "64"), "unit":""}]):
+            with self.subTest(rows=rows):
+                selected = ci.selection(ci.build_snapshot(rows, {}))
+                self.assertTrue(selected["problems"])
+                self.assertNotIn("reference_only", selected)
 
     def test_order_standard_print_defaults_can_be_cleared_for_one_draft(self):
         order, _, _ = self.order()

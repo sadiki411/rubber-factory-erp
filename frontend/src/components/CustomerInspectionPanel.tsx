@@ -26,6 +26,9 @@ export function CustomerInspectionSelectionView({selection}: {selection: Custome
       {rows?.map(r=><Typography.Paragraph key={r.key} style={{overflowWrap:'anywhere'}}>{inspectionItemLabel(r.item)}：{r.lower||'—'} ～ {r.upper||'—'} {r.unit} · {r.version || '版号未提供'} · {r.sheet} 第 {r.row??'—'} 行</Typography.Paragraph>)}
     </details>)}
     {!!selection.problems.length&&<Alert type="warning" title="原表限值待核对" description={selection.problems.join('；')} />}
+    {!!selection.reference_only?.length&&<Typography.Paragraph type="secondary" style={{overflowWrap:'anywhere'}}>
+      {selection.reference_only.map(r=>`${r.category} / ${inspectionItemLabel(r.item)}`).join('、')}：原表未填单位，仅保留原文，不带入纸卡限值，不影响制卡。
+    </Typography.Paragraph>}
   </>
 }
 

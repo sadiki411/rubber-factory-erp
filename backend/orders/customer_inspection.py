@@ -85,9 +85,15 @@ def selection(snapshot):
             signatures = {(row["version"], number(row["lower"]), number(row["upper"]), row["unit"]) for row in rows}
             row = rows[0]
             low, high = number(row["lower"]), number(row["upper"])
-            if (len(signatures) != 1 or not key or not row["unit"] or (category == "6001" and not row["version"])
-                    or low is None or high is None or not (low or high)
-                    or (low and high and Decimal(low) > Decimal(high))):
+            valid_limits = (len(signatures) == 1 and bool(key) and low is not None and high is not None
+                            and (low or high) and not (low and high and Decimal(low) > Decimal(high)))
+            # A 2001 optional print row may carry an unexplained value (e.g.
+            # EXPANDCHK 1 / 1). Preserve its original row but never promote
+            # it to a selectable paper limit or a shop-floor measurement.
+            if category == "2001" and key != "HD" and valid_limits and not row["unit"]:
+                result.setdefault("reference_only", []).append(row)
+                continue
+            if not valid_limits or not row["unit"] or (category == "6001" and not row["version"]):
                 result["problems"].append(
                     f"{category} / {row['item'] or '未填写项目'} 的版号、范围或单位待核对；不自动带入。")
                 continue

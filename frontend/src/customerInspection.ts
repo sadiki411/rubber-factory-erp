@@ -7,7 +7,7 @@ export type CustomerInspectionGroup = {
   rows: InspectionSourceRow[]
 }
 export type CustomerInspectionSelectionRow = InspectionSourceRow & Omit<CustomerInspectionGroup,'rows'> & { key: string }
-export type CustomerInspectionSelection = { policy: string; molding: CustomerInspectionSelectionRow[]; finished: CustomerInspectionSelectionRow[]; problems: string[] }
+export type CustomerInspectionSelection = { policy: string; molding: CustomerInspectionSelectionRow[]; finished: CustomerInspectionSelectionRow[]; problems: string[]; reference_only?: CustomerInspectionSelectionRow[] }
 export type PaperInspectionOption = CustomerInspectionSelectionRow & { id: string }
 export function optionalPaperInspection(selection?: CustomerInspectionSelection): PaperInspectionOption[] {
   return [...(selection?.molding || []), ...(selection?.finished || [])].filter(row=>row.key!=='HD')

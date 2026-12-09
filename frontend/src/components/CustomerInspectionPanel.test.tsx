@@ -56,3 +56,20 @@ it('confirms only an explicitly reviewed fingerprint', async () => {
   fireEvent.click(screen.getByRole('button',{name:'确认原表要求'}))
   await waitFor(()=>expect(update).toHaveBeenCalledWith(5,{action:'confirm',digest:'synthetic'}))
 })
+
+it('keeps the adoption action available when an optional item is only shown as a raw reference', async () => {
+  const forming = sample.groups[0]
+  const original = { ...forming.rows[0], item: 'EXPANDCHK', lower: '1', upper: '1', unit: '', row: 6 }
+  vi.spyOn(customerInspectionApi,'get').mockResolvedValue({inspection:{
+    ...sample, status:'CONFIRMED', adoption_key:'synthetic-adopt',
+    groups:[{...forming, rows:[...forming.rows, original]}, sample.groups[1]],
+    selection:{policy:'xiangbang-by-stage-v2', molding:[], finished:[], problems:[],
+      reference_only:[{...original, key:'EXPANDCHK', category:'2001', customer_code:'J', project_no:'SYN-P', version:'F02'}]},
+  }})
+  mount()
+  expect(await screen.findByRole('link',{name:'带入本单制卡标准'})).toBeVisible()
+  expect(screen.getByText(/EXPANDCHK：原表未填单位，仅保留原文/)).toBeVisible()
+  expect(screen.queryByText('原表限值待核对')).not.toBeInTheDocument()
+  fireEvent.click(screen.getByText(/类别 2001/))
+  expect(await screen.findByText('下限 1 · 上限 1 · 单位未提供')).toBeVisible()
+})
