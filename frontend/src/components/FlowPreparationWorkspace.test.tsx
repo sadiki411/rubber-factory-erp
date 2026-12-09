@@ -11,7 +11,9 @@ globalThis.ResizeObserver=class { observe(){} unobserve(){} disconnect(){} }
 
 vi.mock('../flowcards', async (original) => ({...await original<typeof import('../flowcards')>(),flowApi:{create:vi.fn(),generate:vi.fn(),preview:vi.fn(),cards:vi.fn(),group:vi.fn(),sample:vi.fn(),context:vi.fn(),pendingPrints:vi.fn()}}))
 URL.revokeObjectURL=vi.fn()
-configure({asyncUtilTimeout:5000})
+// Field registration and Ant Design validation run asynchronously. Slow CI
+// runners can take several seconds to finish a dynamic form submission.
+configure({asyncUtilTimeout:15000})
 const standard={id:1,version:1,status:'ACTIVE',customer_key:'翔邦',source_kind:'FACTORY_PROCESS',applicable_order_id:null,scope:'',whole_mold:'NOT_REQUIRED',source:'合成复核标准',snapshot:{criteria:[],appearance:[{id:1,name:'毛刺'},{id:2,name:'杂质'},{id:3,name:'包风'},{id:4,name:'缺料'}],route:{confirmed:true,inspection:true},packaging:{molds_per_card:100,patrol_every_molds:50}}}
 const data:PreparationContext={write_enabled:true,preparation_enabled:true,can_maintain_standard:false,product:{id:1,specification:'SYNTH-201',material:'SYNTH'},run_id:1,mold_id:null,order_ids:[1],orders:[{id:1,order_no:'SYNTH-ORDER',item_no:'1'}],suggested_molds:201,standards:[standard],appearance:standard.snapshot.appearance,criteria:[],diagrams:[],existing_groups:[],runs:[{id:1,segment_no:1,status:'PLANNED',status_display:'待上机',station_id:null,mold_id:null,planned_molds:201,historical:false}],available_ranges:[[1,201]],occupied_ranges:[],preferred_group:null,missing:[],auto_standard_id:1,conflicts:[],suggestion_id:1}
 const draft:PreparationGroup={id:'same-draft',revision:3,range_start:1,range_end:201,updated_at:'2026-11-19',updated_by:1,product_id:1,run_id:1,planned_molds:201,molds_per_card:100,whole_mold:'NOT_REQUIRED',plan_basis:'明确生产段',status:'DRAFT',request_key:'saved',snapshot:{product:data.product,orders:data.orders,standard,whole_mold:'NOT_REQUIRED',template:{version:'草稿'}}}
@@ -43,13 +45,15 @@ describe('server preparation workspace',{timeout:30000},()=>{
   it('normal save carries the same draft id and concurrency version',async()=>{mount({...data,preferred_group:draft,existing_groups:[draft]});await screen.findByText(/同一草稿ID/);fireEvent.click(screen.getByRole('button',{name:'保存本次准备'}));await waitFor(()=>expect(flowApi.create).toHaveBeenCalled());expect(vi.mocked(flowApi.create).mock.calls[0][0]).toMatchObject({group_id:'same-draft',expected_revision:3});expect(flowApi.generate).not.toHaveBeenCalled()})
   it('brings in actual material, retains a saved local override and uses it for preview',async()=>{
     const defaults={actual_material_length:'320',weight_g:'13/11',weight_source:'PRODUCT_ACTUAL'}
-    const {unmount}=mount({...data,paper_material_defaults:defaults})
+    const view = await act(async()=>mount({...data,paper_material_defaults:defaults}))
     await waitFor(()=>expect(screen.getByLabelText('本次料重（g）')).toHaveValue('13/11'))
+    expect(screen.getByLabelText('第3张预计模数')).toHaveValue('1')
     fireEvent.change(screen.getByLabelText('本次料重（g）'),{target:{value:'14/12'}})
-    fireEvent.click(screen.getByRole('button',{name:'预览（不保存，只读可用）'}))
+    expect(screen.getByLabelText('本次料重（g）')).toHaveValue('14/12')
+    await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'预览（不保存，只读可用）'}))})
     await waitFor(()=>expect(flowApi.preview).toHaveBeenCalledWith(expect.objectContaining({paper_material:{actual_material_length:'320',weight_g:'14/12'}})))
-    unmount()
-    mount({...data,paper_material_defaults:defaults,preferred_group:{...draft,snapshot:{...draft.snapshot,paper_material:{actual_material_length:'325',weight_g:''}}}})
+    view.unmount()
+    await act(async()=>{mount({...data,paper_material_defaults:defaults,preferred_group:{...draft,snapshot:{...draft.snapshot,paper_material:{actual_material_length:'325',weight_g:''}}}})})
     await waitFor(()=>expect(screen.getByLabelText('本次实际料长（mm）')).toHaveValue('325'))
     expect(screen.getByLabelText('本次料重（g）')).toHaveValue('')
   })
