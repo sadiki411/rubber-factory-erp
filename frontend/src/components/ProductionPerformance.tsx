@@ -4,6 +4,7 @@ import type { TableColumnsType } from 'antd'
 import { useQuery } from '@tanstack/react-query'
 import dayjs, { type Dayjs } from 'dayjs'
 import { useState } from 'react'
+import { useCanManageBusiness } from '../access'
 import { productionApi } from '../api/client'
 import { productionOperatorDayCount } from '../production'
 import type { ProductionMonthlyPerformanceOperator } from '../types'
@@ -17,7 +18,11 @@ function numberText(value: number | string | null | undefined, digits = 2) {
   return Number.isFinite(parsed) ? parsed.toLocaleString('zh-CN', { maximumFractionDigits: digits }) : '-'
 }
 
-export function ProductionPerformance({ mobile }: Props) {
+export function ProductionPerformance(props: Props) {
+  return useCanManageBusiness() ? <ProductionPerformanceView {...props} /> : null
+}
+
+function ProductionPerformanceView({ mobile }: Props) {
   const [month, setMonth] = useState<Dayjs>(dayjs().startOf('month'))
   const monthText = month.format('YYYY-MM')
   const query = useQuery({

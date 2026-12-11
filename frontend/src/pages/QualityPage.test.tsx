@@ -4,6 +4,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { BusinessAccessContext } from '../access'
 import { QualityPage } from './QualityPage'
 
 Object.defineProperty(window, 'matchMedia', {
@@ -140,6 +141,22 @@ describe('QualityPage unified shipment ledger', () => {
     fireEvent.click(screen.getByRole('button', { name: '登记件数退货（无流程卡）' }))
     expect(await screen.findByText('选择原件数出货')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /新增出货/ })).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: '查看本期品检分析' })).not.toBeInTheDocument()
+  })
+
+  it.each([false, true])('only exposes the analysis return link to management accounts (%s)', async (canManageBusiness) => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const analysisReturn = '/analytics?employee_id=123&tab=quality'
+    window.history.replaceState({}, '', `/quality?return_to=${encodeURIComponent(analysisReturn)}`)
+    try {
+      render(<MemoryRouter><QueryClientProvider client={client}><App><BusinessAccessContext value={canManageBusiness}><QualityPage /></BusinessAccessContext></App></QueryClientProvider></MemoryRouter>)
+      expect(await screen.findByRole('button', { name: /新增出货/ })).toBeEnabled()
+      const link = screen.queryByRole('link', { name: '返回原来源筛选' })
+      if (canManageBusiness) expect(link).toHaveAttribute('href', analysisReturn)
+      else expect(link).not.toBeInTheDocument()
+    } finally {
+      window.history.replaceState({}, '', '/')
+    }
   })
 
   it('shows weighted and legacy records once and opens weighted details', async () => {

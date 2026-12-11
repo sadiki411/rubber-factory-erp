@@ -19,7 +19,7 @@ from production.imports import (
 )
 from production.models import ProductionImportBatch, ProductionRun, ProductionStation
 
-from .helpers import ProductionTestMixin, production_workbook_upload
+from .helpers import ProductionTestMixin, grant_business_management, production_workbook_upload
 
 
 class ProductionTemplateTests(TestCase):
@@ -50,6 +50,7 @@ class ProductionTemplateTests(TestCase):
 
 class ProductionImportTests(ProductionTestMixin, TestCase):
     def setUp(self):
+        grant_business_management(self.user)
         self.client = APIClient()
         self.client.force_authenticate(self.user)
 

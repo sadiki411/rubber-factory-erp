@@ -2,6 +2,7 @@ import { App } from 'antd'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { BusinessAccessContext } from '../access'
 import type { ProductionRun } from '../types'
 import { ProductionLogDrawer } from './ProductionLogDrawer'
 
@@ -88,14 +89,16 @@ const plannedRun = {
   remaining_mold_count: 258,
 } as ProductionRun
 
-function renderDrawer(run = plannedRun, onRequestCompleteAndPutaway?: (result: ProductionRun) => void) {
+function renderDrawer(run = plannedRun, onRequestCompleteAndPutaway?: (result: ProductionRun) => void, canManageBusiness = false) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
   const onRunChange = vi.fn()
   render(
     <QueryClientProvider client={queryClient}>
       <App>
-        <ProductionLogDrawer open run={run} onClose={vi.fn()} onEdit={vi.fn()} onRunChange={onRunChange} onRequestCompleteAndPutaway={onRequestCompleteAndPutaway} />
+        <BusinessAccessContext value={canManageBusiness}>
+          <ProductionLogDrawer open run={run} onClose={vi.fn()} onEdit={vi.fn()} onRunChange={onRunChange} onRequestCompleteAndPutaway={onRequestCompleteAndPutaway} />
+        </BusinessAccessContext>
       </App>
     </QueryClientProvider>,
   )
@@ -117,6 +120,21 @@ describe('ProductionLogDrawer planned start', () => {
     apiMocks.addLog.mockReset()
     apiMocks.updateLog.mockReset()
     apiMocks.settleRun.mockReset()
+  })
+
+  it.each([false, true])('applies the management capability to settlements while keeping final yield available (%s)', (canManageBusiness) => {
+    renderDrawer({
+      ...plannedRun, status: 'COMPLETED', loaded_at: '2026-12-01T00:00:00+08:00',
+      unloaded_at: '2026-12-01T08:00:00+08:00', is_settled: true, profit: '9876.00',
+    }, undefined, canManageBusiness)
+    expect(screen.getByRole('button', { name: '确认最终良率' })).toBeInTheDocument()
+    if (canManageBusiness) {
+      expect(screen.getByRole('button', { name: /更新结算/ })).toBeInTheDocument()
+      expect(screen.getAllByText('¥9,876').length).toBeGreaterThan(0)
+    } else {
+      expect(screen.queryByRole('button', { name: /更新结算/ })).not.toBeInTheDocument()
+      expect(screen.queryByText('¥9,876')).not.toBeInTheDocument()
+    }
   })
 
   it('shows all saved production parameters without opening the editor or using current product values', () => {

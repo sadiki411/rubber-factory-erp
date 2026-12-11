@@ -22,7 +22,7 @@ import {
   QualityReworkDrawer,
   QualityShipmentDrawer,
 } from '../components/QualityFormDrawers'
-import { useReadOnly } from '../access'
+import { useCanManageBusiness, useReadOnly } from '../access'
 import { PageTitle } from '../components/PageTitle'
 import { QualityShippingWorkflow } from '../components/QualityShippingWorkflow'
 import { QualityWorkflowManagement, ShipmentBatchReviewDrawer } from '../components/QualityWorkflowManagement'
@@ -185,6 +185,8 @@ type OrderRow = { order: QualityOrder; stats?: QualityOrderStatistics }
 
 export function QualityPage() {
   const readOnly = useReadOnly()
+  const canManageBusiness = useCanManageBusiness()
+  const sourceReturn = useBusinessReturn(new URLSearchParams(window.location.search).get('return_to'), '')
   const [moreFilters, setMoreFilters] = useState(false)
   const [expandedLedger, setExpandedLedger] = useState(false)
   const navigate = useNavigate()
@@ -792,8 +794,7 @@ export function QualityPage() {
   }
 
   const anyError = summaryQuery.error || employeesQuery.error || ordersQuery.error || shipmentLedgerQuery.error || reworksQuery.error
-  const analysisReturn = new URLSearchParams(window.location.search).get('return_to') || ''
-  const analysisLink = safeBusinessReturn(analysisReturn, `/analytics?date_from=${dateFrom}&date_to=${dateTo}&tab=quality`)
+  const analysisLink = canManageBusiness ? `/analytics?date_from=${dateFrom}&date_to=${dateTo}&tab=quality` : ''
 
   return (
     <div className="page-container quality-page">
@@ -803,11 +804,11 @@ export function QualityPage() {
       {linkedReworkQuery.isError && <Alert type="error" title="指定退回单无法读取，不是普通无匹配" description={(linkedReworkQuery.error as Error).message} action={<Button onClick={() => void linkedReworkQuery.refetch()}>重试原单</Button>} />}
       <PageTitle
         title="品检出货与退货返工"
-        description="记录每日质检与出货、每次退货返工和订单批次；员工绩效与跨模块趋势统一在“数据分析”查看。"
+        description="记录每日质检与出货、每次退货返工和订单批次。"
         extra={<Button disabled={readOnly} type="primary" icon={<PlusOutlined />} onClick={() => openShipmentForm()}>新增出货 / 扫码出货</Button>}
       />
 
-      <Card size="small" className="quality-operation-actions" title="现场操作"><Space wrap><Button href={analysisLink}>{analysisReturn ? '返回原来源筛选' : '查看本期品检分析'}</Button><Button disabled={readOnly} onClick={() => openShipmentForm(undefined, 'PIECES')}>采购单件数出货（无流程卡）</Button><Button disabled={readOnly} onClick={() => setPieceReturnForm({})}>登记件数退货（无流程卡）</Button><Button disabled={readOnly} icon={<QrcodeOutlined />} onClick={openFlowCardReturn}>扫码登记退货</Button><Button disabled={readOnly} onClick={() => setReturnReworkOpen(true)}>登记整批退货返工（无扫码）</Button></Space></Card>
+      <Card size="small" className="quality-operation-actions" title="现场操作"><Space wrap>{(sourceReturn || analysisLink) && <Button href={sourceReturn || analysisLink}>{sourceReturn ? '返回原来源筛选' : '查看本期品检分析'}</Button>}<Button disabled={readOnly} onClick={() => openShipmentForm(undefined, 'PIECES')}>采购单件数出货（无流程卡）</Button><Button disabled={readOnly} onClick={() => setPieceReturnForm({})}>登记件数退货（无流程卡）</Button><Button disabled={readOnly} icon={<QrcodeOutlined />} onClick={openFlowCardReturn}>扫码登记退货</Button><Button disabled={readOnly} onClick={() => setReturnReworkOpen(true)}>登记整批退货返工（无扫码）</Button></Space></Card>
       <Typography.Title level={4}>历史查询</Typography.Title>
       <Card className="filter-card quality-filter-card">
         <div className="quality-filter-row">
@@ -956,4 +957,4 @@ export function QualityPage() {
     </div>
   )
 }
-import { safeBusinessReturn } from '../navigation'
+import { useBusinessReturn } from '../navigation'

@@ -19,6 +19,8 @@ from quality.serializers import QualityShipmentSerializer
 from quality.services import delivered_quantities_by_order
 from orders.models import BusinessRecordRevision
 
+from .helpers import business_manager_client
+
 
 class PieceShipmentSetup:
     def setUp(self):
@@ -134,7 +136,7 @@ class PieceShipmentTests(PieceShipmentSetup, TestCase):
         payload["inspector_id"] = employee.pk
         response = self.client.post("/api/quality/shipments/", payload)
         self.assertEqual(response.status_code, 201, response.data)
-        response = self.client.get("/api/analytics/quality-employee-details/", {
+        response = business_manager_client().get("/api/analytics/quality-employee-details/", {
             "quality_employee_id": employee.pk,
             "date_from": timezone.localdate().isoformat(),
             "date_to": timezone.localdate().isoformat(),
@@ -163,13 +165,13 @@ class PieceShipmentTests(PieceShipmentSetup, TestCase):
         self.assertIsNone(result.responsible_inspector_id)
         self.assertIsNone(result.rework_employee_id)
         self.assertEqual(result.shipment.order_id, self.order.pk)
-        for url in ("/api/quality/summary/", "/api/quality/shipment-ledger/", "/api/analytics/dashboard/"):
-            response = self.client.get(url)
-            self.assertEqual(response.status_code, 200, (url, response.data))
-            if url == "/api/quality/summary/":
-                attribution = response.data["shipment_attribution"]
-                self.assertEqual(attribution["unassigned_employee_quantity"], 130)
-                self.assertEqual(attribution["employee_attributed_quantity"], 0)
+        summary = self.client.get("/api/quality/summary/")
+        self.assertEqual(summary.status_code, 200, summary.data)
+        attribution = summary.data["shipment_attribution"]
+        self.assertEqual(attribution["unassigned_employee_quantity"], 130)
+        self.assertEqual(attribution["employee_attributed_quantity"], 0)
+        self.assertEqual(self.client.get("/api/quality/shipment-ledger/").status_code, 200)
+        self.assertEqual(business_manager_client().get("/api/analytics/dashboard/").status_code, 200)
 
     def test_create_over_balance_rolls_back_all_facts(self):
         self.ship(quantity=90)
@@ -569,7 +571,9 @@ class PieceRequestIdempotencyTests(PieceShipmentSetup, TestCase):
         detail = self.client.get(f"/api/orders/orders/{self.order.pk}/").data
         self.assertEqual((detail["weighted_shipped_quantity"], detail["weighted_remaining_quantity"]), (100, 0))
         summary = self.client.get("/api/quality/summary/").data
-        dashboard = self.client.get("/api/analytics/dashboard/").data
+        dashboard_response = business_manager_client().get("/api/analytics/dashboard/")
+        self.assertEqual(dashboard_response.status_code, 200, dashboard_response.data)
+        dashboard = dashboard_response.data
         for totals in (summary["totals"], dashboard["quality"]["total"]):
             self.assertEqual((totals["shipped_quantity"], totals["returned_quantity"]), (160, 60))
         ledger = self.client.get("/api/quality/shipment-ledger/").data["results"]

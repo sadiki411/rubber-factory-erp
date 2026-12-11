@@ -2,6 +2,7 @@ import { App } from 'antd'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { BusinessAccessContext } from '../access'
 import { ProductionRunDrawer } from './ProductionRunDrawer'
 import type { ProductionStation } from '../types'
 
@@ -23,9 +24,9 @@ vi.mock('../api/client', () => ({
 
 const station: ProductionStation = { id: 1, code: 'M-01', group: 'A', position_no: 1, is_active: true, machine: { id: 1, code: 'M-01', name: '1号机', is_active: true } }
 
-function renderDrawer() {
+function renderDrawer(canManageBusiness = false) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
-  return render(<QueryClientProvider client={client}><App><ProductionRunDrawer open station={station} initialStatus="PLANNED" onClose={vi.fn()} /></App></QueryClientProvider>)
+  return render(<QueryClientProvider client={client}><App><BusinessAccessContext value={canManageBusiness}><ProductionRunDrawer open station={station} initialStatus="PLANNED" onClose={vi.fn()} /></BusinessAccessContext></App></QueryClientProvider>)
 }
 
 describe('ProductionRunDrawer order and specification linkage', () => {
@@ -56,12 +57,20 @@ describe('ProductionRunDrawer order and specification linkage', () => {
     expect(screen.getByLabelText(/材质 \/ 胶料配方/)).toHaveValue('SYN-RUBBER-A')
     expect(screen.getByLabelText(/本次合计生产数量/)).toHaveValue('240')
     expect(screen.getByLabelText(/胶料尺寸/)).toHaveValue('ACTUAL-SHEET-SIZE')
+    expect(screen.queryByLabelText(/成品单价/)).not.toBeInTheDocument()
+    expect(screen.queryByLabelText(/材料单价/)).not.toBeInTheDocument()
     expect(screen.getByLabelText(/模具孔数/)).toHaveValue('5')
     expect(screen.getByLabelText(/硫化时间/)).toHaveValue('240')
     expect(screen.getByLabelText(/预计生产工时/)).toHaveValue('3.33')
     expect(screen.getByText('二烤：140℃×2h')).toBeInTheDocument()
     expect(screen.getByText('模具型号：TEST-MOLD-MODEL-01')).toBeInTheDocument()
   }, 15_000)
+
+  it('shows internal unit price fields to management accounts', () => {
+    renderDrawer(true)
+    expect(screen.getByLabelText(/成品单价/)).toBeInTheDocument()
+    expect(screen.getByLabelText(/材料单价/)).toBeInTheDocument()
+  })
 
   it('keeps planned hours independent when only a product specification is selected', async () => {
     const user = userEvent.setup()

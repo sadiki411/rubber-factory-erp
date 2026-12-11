@@ -1,13 +1,21 @@
 import io
 
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.utils import timezone
 from openpyxl import load_workbook
 
+from erp.permissions import BUSINESS_MANAGER_GROUP_NAME
 from molds.models import MoldAsset, MoldModel
 from production.imports import SETTLEMENT_CELLS, create_production_template
 from production.services import seed_default_stations
+
+
+def grant_business_management(user):
+    group, _ = Group.objects.get_or_create(name=BUSINESS_MANAGER_GROUP_NAME)
+    user.groups.add(group)
+    return group
 
 
 class ProductionTestMixin:

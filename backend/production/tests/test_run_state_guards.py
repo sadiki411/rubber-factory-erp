@@ -215,7 +215,9 @@ class ProductionRunStateGuardApiTests(TestCase):
             format="json",
         )
         self.assertEqual(cancelled.status_code, 200, cancelled.content)
-        self.assertFalse(cancelled.json()["is_settled"])
+        self.assertNotIn("is_settled", cancelled.json())
+        run.refresh_from_db()
+        self.assertFalse(run.is_settled)
         revision = ProductionSettlementRevision.objects.get(run=run)
         self.assertEqual(
             revision.action, ProductionSettlementRevision.Action.INVALIDATED

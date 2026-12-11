@@ -17,7 +17,7 @@ from openpyxl.formatting.rule import FormulaRule
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils.cell import range_boundaries
 from openpyxl.worksheet.datavalidation import DataValidation
-
+from erp.permissions import BusinessManagementRequired, can_manage_business
 from molds.models import MoldAsset
 from orders.models import ProductSpecification
 from quality.models import QualityOrder
@@ -92,6 +92,7 @@ SETTLEMENT_CELLS = {
     "other_cost": ("E10", "F10", "其他成本"),
     "settlement_notes": ("G9", "H9", "结算备注"),
 }
+FINANCIAL_IMPORT_FIELDS = {*SETTLEMENT_CELLS, "unit_price", "material_unit_price"}
 
 STATUS_ALIASES = {
     "": "",
@@ -726,7 +727,7 @@ def _parse_date_value(value, issues, sheet, row, field):
     return parsed
 
 
-def _parse_order_card(ws, issues):
+def _parse_order_card(ws, issues, *, allow_financial_data):
     raw = {
         field: ws[value_cell].value
         for field, (_, value_cell, _) in FIELD_CELLS.items()
@@ -751,6 +752,11 @@ def _parse_order_card(ws, issues):
     has_settlement_values = any(
         value not in (None, "") for value in raw_settlement.values()
     )
+    has_financial_data = has_settlement_values or any(
+        raw[field] not in (None, "") for field in ("unit_price", "material_unit_price")
+    )
+    if has_financial_data and not allow_financial_data:
+        raise BusinessManagementRequired()
     if (
         not any(value not in (None, "") for value in raw.values())
         and not has_daily_values
@@ -1180,6 +1186,10 @@ def _parse_order_card(ws, issues):
         ]
         if not any(value not in (None, "") for value in values):
             continue
+        if not is_new_layout and any(value not in (None, "") for value in values[3:9]):
+            has_financial_data = True
+            if not allow_financial_data:
+                raise BusinessManagementRequired()
         production_date = _parse_date_value(
             values[0], issues, ws.title, row_no, "production_date"
         )
@@ -1409,6 +1419,9 @@ def _parse_order_card(ws, issues):
         )
     record["daily_logs"] = logs
     record["daily_log_count"] = len(logs)
+    record["has_financial_data"] = has_financial_data or record["is_settled"]
+    if record["has_financial_data"] and not allow_financial_data:
+        raise BusinessManagementRequired()
     return record
 
 
@@ -1656,18 +1669,21 @@ def _preflight_database(records, issues):
 
 def preview_production_workbook(uploaded_file, user):
     _validate_workbook_archive(uploaded_file)
+    allow_financial_data = can_manage_business(user)
     workbook = load_workbook(uploaded_file, data_only=True, read_only=True)
-    _validate_workbook_dimensions(workbook)
     issues = []
     records = []
-    candidate_sheets = [ws for ws in workbook.worksheets if not ws.title.startswith("_")]
-    if not candidate_sheets:
-        raise ValueError("工作簿中没有可导入的订单卡。")
-    for sheet in candidate_sheets:
-        record = _parse_order_card(sheet, issues)
-        if record:
-            records.append(record)
-    workbook.close()
+    try:
+        _validate_workbook_dimensions(workbook)
+        candidate_sheets = [ws for ws in workbook.worksheets if not ws.title.startswith("_")]
+        if not candidate_sheets:
+            raise ValueError("工作簿中没有可导入的订单卡。")
+        for sheet in candidate_sheets:
+            record = _parse_order_card(sheet, issues, allow_financial_data=allow_financial_data)
+            if record:
+                records.append(record)
+    finally:
+        workbook.close()
     _resolve_order_links(records, issues)
     _preflight_database(records, issues)
     errors = [issue for issue in issues if issue["level"] == "error"]
@@ -1710,6 +1726,7 @@ def preview_production_workbook(uploaded_file, user):
                 "settlement_notes",
                 "daily_log_count",
             ]
+            if allow_financial_data or key not in FINANCIAL_IMPORT_FIELDS | {"is_settled"}
         }
         for record in records
     ]
@@ -1724,6 +1741,28 @@ def preview_production_workbook(uploaded_file, user):
         "rows": preview_rows,
         "issues": issues,
     }
+
+
+def production_import_has_financial_data(batch):
+    """Read the preview marker or recognize stored finance in pre-AC-02 batches."""
+    if any(
+        issue.get("field") in FINANCIAL_IMPORT_FIELDS | {"settlement"}
+        for issue in (*batch.errors, *batch.warnings)
+    ):
+        return True
+    for record in batch.payload.get("rows", []):
+        if record.get("has_financial_data") or record.get("is_settled") or record.get("settlement_notes"):
+            return True
+        for field in FINANCIAL_IMPORT_FIELDS - {"settlement_notes"}:
+            value = record.get(field)
+            if value in (None, ""):
+                continue
+            try:
+                if Decimal(str(value)) != 0:
+                    return True
+            except InvalidOperation:
+                return True
+    return False
 
 
 def _payload_datetime(value):
@@ -1741,6 +1780,11 @@ def commit_production_batch(batch, user):
             current = ProductionImportBatch.objects.filter(pk=batch.pk).first()
             if current is None or current.created_by_id != user.pk:
                 raise ValueError("无权提交该导入批次。")
+            allow_financial_data = can_manage_business(user)
+            if not allow_financial_data and production_import_has_financial_data(current):
+                raise BusinessManagementRequired()
+            if current.payload.get("format") == "LEDGER_V2":
+                raise ValueError("该批次不是订单卡预检结果。")
             if current.status != ProductionImportBatch.Status.PREVIEWED:
                 raise ValueError("该导入批次已经提交或正在提交，不能重复导入。")
             if current.errors:
@@ -1910,11 +1954,13 @@ def commit_production_batch(batch, user):
             )
             if updated != 1:
                 raise ValueError("导入批次状态已变化，请刷新后确认结果。")
-            return {
+            result = {
                 "imported_count": imported_count,
                 "log_count": log_count,
-                "settled_count": settled_count,
             }
+            if allow_financial_data:
+                result["settled_count"] = settled_count
+            return result
     except ValueError:
         raise
     except DjangoValidationError as exc:

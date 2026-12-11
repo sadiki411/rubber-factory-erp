@@ -1,4 +1,9 @@
 from django.contrib import admin
+from django.contrib.auth import get_user_model
+from django.contrib.auth.admin import GroupAdmin, UserAdmin
+from django.contrib.auth.models import Group
+
+from erp.permissions import is_read_only_user
 
 from .models import (
     ImportBatch,
@@ -12,6 +17,34 @@ from .models import (
     RackSlot,
     RackZone,
 )
+
+
+class AccountAdministration:
+    """Keep account and group writes under superuser control."""
+
+    def has_add_permission(self, request):
+        return request.user.is_superuser and not is_read_only_user(request.user)
+
+    def has_change_permission(self, request, obj=None):
+        return self.has_add_permission(request)
+
+    def has_delete_permission(self, request, obj=None):
+        return self.has_add_permission(request)
+
+
+User = get_user_model()
+admin.site.unregister(User)
+admin.site.unregister(Group)
+
+
+@admin.register(User)
+class ERPUserAdmin(AccountAdministration, UserAdmin):
+    pass
+
+
+@admin.register(Group)
+class ERPGroupAdmin(AccountAdministration, GroupAdmin):
+    pass
 
 
 @admin.register(MoldModel)

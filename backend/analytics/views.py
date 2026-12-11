@@ -2,14 +2,18 @@ from django.db import transaction
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
+from django.utils.decorators import method_decorator
+from django.views.decorators.cache import never_cache
 from drf_spectacular.utils import extend_schema
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
+from rest_framework.routers import APIRootView
 from rest_framework.views import APIView
 
+from erp.permissions import CanManageBusiness
 from production.models import ProductionStation
 
 from .models import ManualFinancialEntry, ManualPerformanceEntry
@@ -22,7 +26,19 @@ from .serializers import (
 from .services import build_dashboard, build_quality_employee_details
 
 
-class AnalyticsDashboardView(APIView):
+class BusinessAnalyticsAccess:
+    permission_classes = [CanManageBusiness]
+
+    @method_decorator(never_cache)
+    def dispatch(self, *args, **kwargs):
+        return super().dispatch(*args, **kwargs)
+
+
+class AnalyticsRootView(BusinessAnalyticsAccess, APIRootView):
+    pass
+
+
+class AnalyticsDashboardView(BusinessAnalyticsAccess, APIView):
     @extend_schema(parameters=[DashboardQuerySerializer], responses=dict)
     def get(self, request):
         query = DashboardQuerySerializer(data=request.query_params)
@@ -39,7 +55,7 @@ class AnalyticsDashboardView(APIView):
         return Response(payload)
 
 
-class QualityEmployeeDetailView(APIView):
+class QualityEmployeeDetailView(BusinessAnalyticsAccess, APIView):
     @extend_schema(parameters=[QualityEmployeeDetailQuerySerializer], responses=dict)
     def get(self, request):
         query = QualityEmployeeDetailQuerySerializer(data=request.query_params)
@@ -53,7 +69,7 @@ class AnalyticsPagination(PageNumberPagination):
     max_page_size = 1000
 
 
-class SoftVoidViewSet(viewsets.ModelViewSet):
+class SoftVoidViewSet(BusinessAnalyticsAccess, viewsets.ModelViewSet):
     pagination_class = AnalyticsPagination
     date_field = None
     search_fields = ()

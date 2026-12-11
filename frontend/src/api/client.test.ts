@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, apiFetch, updateListRows } from './client'
+import { BUSINESS_ACCESS_DENIED } from '../access'
 
 describe('pagination cache updates', () => {
   it('preserves authoritative count and page links while updating loaded rows', () => {
@@ -40,6 +41,25 @@ describe('API validation error messages', () => {
     await expect(apiFetch('/api/inventory/receipts/')).rejects.toEqual(
       expect.objectContaining({ message: '请求失败（502）', status: 502 }),
     )
+  })
+
+  it('marks an explicit management denial without treating every forbidden action as a permission change', async () => {
+    const onDenied = vi.fn()
+    window.addEventListener(BUSINESS_ACCESS_DENIED, onDenied)
+    try {
+      const forbidden = (data: object) => new Response(JSON.stringify(data), {
+        status: 403, headers: { 'Content-Type': 'application/json' },
+      })
+      vi.stubGlobal('fetch', vi.fn()
+        .mockResolvedValueOnce(forbidden({ detail: '需要经营与绩效管理权限。', code: 'business_management_required' }))
+        .mockResolvedValueOnce(forbidden({ detail: '会话校验失败。' })))
+
+      await expect(apiFetch('/api/analytics/dashboard/')).rejects.toMatchObject({ status: 403 })
+      await expect(apiFetch('/api/production/runs/1/')).rejects.toMatchObject({ status: 403 })
+      expect(onDenied).toHaveBeenCalledTimes(1)
+    } finally {
+      window.removeEventListener(BUSINESS_ACCESS_DENIED, onDenied)
+    }
   })
 
   it('retains successful JSON responses', async () => {

@@ -12,6 +12,8 @@ from django.db.models import Case, Count, DateField, F, IntegerField, Min, Prefe
 from django.db.models.functions import Coalesce, Least
 from django.utils import timezone
 from django.utils.dateparse import parse_date
+from django.utils.decorators import method_decorator
+from django.views.decorators.cache import never_cache
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
@@ -20,6 +22,7 @@ from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from erp.permissions import can_manage_business
 from orders.services import with_order_activity
 from orders.models import ProductSpecification
 
@@ -4187,8 +4190,10 @@ class QualitySummaryView(APIView):
             OpenApiParameter("date_to", str, description="结束日期，格式YYYY-MM-DD；默认今天"),
         ],
     )
+    @method_decorator(never_cache)
     def get(self, request):
         date_from, date_to = _date_range(request.query_params, default_month=True)
+        include_employee_stats = can_manage_business(request.user)
         # Summary only needs order identities while resolving physical shares.
         # Product masters, full card/order snapshots and timestamps are still
         # loaded by detail endpoints; avoid constructing them several times
@@ -4712,17 +4717,15 @@ class QualitySummaryView(APIView):
                 for key, value in _rework_attempt_quantities(attempt).items():
                     row[key] += value
 
-        employees = {
-            item.pk: item
-            for item in QualityEmployee.objects.filter(pk__in=employee_quantities).order_by(
-                "employee_no"
-            )
-        }
+        employees = (
+            QualityEmployee.objects.filter(pk__in=employee_quantities).order_by("employee_no")
+            if include_employee_stats else ()
+        )
         employee_stats = []
-        for employee_id, employee in employees.items():
-            row = employee_quantities[employee_id]
+        for employee in employees:
+            row = employee_quantities[employee.pk]
             row["inspection_days"] = len(
-                employee_inspection_dates.get(employee_id, set())
+                employee_inspection_dates.get(employee.pk, set())
             )
             employee_stats.append(
                 {
@@ -4766,6 +4769,6 @@ class QualitySummaryView(APIView):
                 },
                 "daily_trend": list(daily.values()),
                 "order_stats": order_stats,
-                "employee_stats": employee_stats,
+                **({"employee_stats": employee_stats} if include_employee_stats else {}),
             }
         )

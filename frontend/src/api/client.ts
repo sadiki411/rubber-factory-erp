@@ -1,4 +1,5 @@
 import type { OrderOverviewResult, OrderTraceSection, WorkbenchResult } from '../operations'
+import { BUSINESS_ACCESS_DENIED } from '../access'
 import type { ProductionRunStatus } from '../types'
 import type {
   ApiList,
@@ -132,6 +133,9 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
     : await response.text()
 
   if (!response.ok) {
+    if (response.status === 403 && data?.code === 'business_management_required') {
+      window.dispatchEvent(new Event(BUSINESS_ACCESS_DENIED))
+    }
     throw new ApiError(response.status, errorMessage(data, `请求失败（${response.status}）`), data)
   }
   return data as T
@@ -221,7 +225,7 @@ function normalizeLayout(raw: any): RackLayout {
 }
 
 export const authApi = {
-  session: () => apiFetch<SessionResponse>('/api/auth/session/'),
+  session: (signal?: AbortSignal) => apiFetch<SessionResponse>('/api/auth/session/', { signal, cache: 'no-store' }),
   login: (username: string, password: string) =>
     apiFetch<SessionResponse>('/api/auth/login/', {
       method: 'POST',

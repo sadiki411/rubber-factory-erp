@@ -6,3 +6,9 @@ it('preserves exact internal section/page context and rejects external or ambigu
   for (const value of ['https://evil.test', '//evil.test/orders', '/\\evil.test/orders', '/orders\\evil', '/orders\n', '/login', '/orders/../admin', '/%2f%2fevil.test', '/order-overview/nope']) expect(safeBusinessReturn(value)).toBe('/operations')
   expect(safeBusinessReturn(null, '/production')).toBe('/production')
 })
+
+it('only preserves a return to analysis for a manager', () => {
+  const target = '/analytics?employee_id=5&tab=quality'
+  expect(safeBusinessReturn(target, '/quality')).toBe('/quality')
+  expect(safeBusinessReturn(target, '/quality', true)).toBe(target)
+})

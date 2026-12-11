@@ -3,6 +3,7 @@ import { Alert, App, Button, Descriptions, Drawer, Progress, Space, Table, Tag, 
 import type { TableColumnsType, UploadFile } from 'antd'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
+import { useCanManageBusiness } from '../access'
 import { productionImportApi } from '../api/client'
 import { formatProductionDate } from '../production'
 import type { ProductionImportIssue, ProductionImportPreview, ProductionImportPreviewRow } from '../types'
@@ -17,6 +18,7 @@ export function ProductionImportDrawer(props: Props) {
 }
 
 function ProductionImportDrawerForm({ open, onClose }: Props) {
+  const canManageBusiness = useCanManageBusiness()
   const { message } = App.useApp()
   const queryClient = useQueryClient()
   const [files, setFiles] = useState<UploadFile[]>([])
@@ -33,7 +35,7 @@ function ProductionImportDrawerForm({ open, onClose }: Props) {
         queryClient.invalidateQueries({ queryKey: ['production'] }),
         queryClient.invalidateQueries({ queryKey: ['analytics'] }),
       ])
-      message.success(`已导入 ${result.imported_count} 张生产订单、${result.log_count} 条人员模数记录${result.settled_count ? `、${result.settled_count} 张完工结算` : ''}`)
+      message.success(`已导入 ${result.imported_count} 张生产订单、${result.log_count} 条人员模数记录${canManageBusiness && result.settled_count ? `、${result.settled_count} 张完工结算` : ''}`)
       setPreview(undefined)
       setFiles([])
       onClose()
@@ -74,14 +76,14 @@ function ProductionImportDrawerForm({ open, onClose }: Props) {
     { title: '预计换模', dataIndex: 'expected_change_at', width: 145, render: (value) => formatProductionDate(value, 'MM-DD HH:mm') },
     { title: '停机时间', dataIndex: 'unloaded_at', width: 145, render: (value) => formatProductionDate(value, 'MM-DD HH:mm') },
     { title: '人员模数记录', dataIndex: 'daily_log_count', width: 115, render: (value) => value ?? 0 },
-    { title: '完工结算', dataIndex: 'is_settled', width: 95, render: (value) => <Tag color={value ? 'success' : 'default'}>{value ? '已填写' : '待结算'}</Tag> },
-    { title: '实际良品', dataIndex: 'actual_good_quantity', width: 95, render: (value) => value ?? '-' },
-    { title: '实际不良', dataIndex: 'actual_defective_quantity', width: 95, render: (value) => value ?? '-' },
-    { title: '总材料kg', dataIndex: 'total_material_kg', width: 95, render: (value) => value ?? '-' },
-    { title: '人工成本', dataIndex: 'labor_cost', width: 95, render: (value) => value === null || value === undefined ? '-' : `¥${value}` },
-    { title: '能耗成本', dataIndex: 'energy_cost', width: 95, render: (value) => value === null || value === undefined ? '-' : `¥${value}` },
-    { title: '其他成本', dataIndex: 'other_cost', width: 95, render: (value) => value === null || value === undefined ? '-' : `¥${value}` },
-    { title: '结算备注', dataIndex: 'settlement_notes', width: 180, ellipsis: true, render: (value) => value || '-' },
+    { title: '完工结算', dataIndex: 'is_settled', width: 95, hidden: !canManageBusiness, render: (value) => <Tag color={value ? 'success' : 'default'}>{value ? '已填写' : '待结算'}</Tag> },
+    { title: '实际良品', dataIndex: 'actual_good_quantity', width: 95, hidden: !canManageBusiness, render: (value) => value ?? '-' },
+    { title: '实际不良', dataIndex: 'actual_defective_quantity', width: 95, hidden: !canManageBusiness, render: (value) => value ?? '-' },
+    { title: '总材料kg', dataIndex: 'total_material_kg', width: 95, hidden: !canManageBusiness, render: (value) => value ?? '-' },
+    { title: '人工成本', dataIndex: 'labor_cost', width: 95, hidden: !canManageBusiness, render: (value) => value === null || value === undefined ? '-' : `¥${value}` },
+    { title: '能耗成本', dataIndex: 'energy_cost', width: 95, hidden: !canManageBusiness, render: (value) => value === null || value === undefined ? '-' : `¥${value}` },
+    { title: '其他成本', dataIndex: 'other_cost', width: 95, hidden: !canManageBusiness, render: (value) => value === null || value === undefined ? '-' : `¥${value}` },
+    { title: '结算备注', dataIndex: 'settlement_notes', width: 180, ellipsis: true, hidden: !canManageBusiness, render: (value) => value || '-' },
     {
       title: '状态', dataIndex: 'status', width: 90,
       render: (value) => ({ PLANNED: '待上机', RUNNING: '生产中', COMPLETED: '已完成', CANCELLED: '已取消' })[value as string] || value || '-',
@@ -114,7 +116,9 @@ function ProductionImportDrawerForm({ open, onClose }: Props) {
         type="info"
         showIcon
         title="新版模板每个工作表对应一张生产订单，可复制工作表批量填写。"
-        description="日报区只填写日期、作业员、模数和备注；已完工订单可在结算区一次填写实际产量、材料及成本。系统预检通过后才会写入数据库。"
+        description={canManageBusiness
+          ? '日报区填写日期、作业员、模数和备注。已完工订单可在结算区录入实际产量、材料和成本。'
+          : '日报区填写日期、作业员、模数和备注。请留空结算和单价字段，含财务的文件由管理者导入。'}
       />
       <div className="production-import-upload">
         <Upload.Dragger
@@ -142,14 +146,14 @@ function ProductionImportDrawerForm({ open, onClose }: Props) {
             <Descriptions.Item label="工作表">{preview.sheet_count}</Descriptions.Item>
             <Descriptions.Item label="可导入">{validRows}</Descriptions.Item>
             <Descriptions.Item label="人员模数记录">{preview.daily_log_count || 0}</Descriptions.Item>
-            <Descriptions.Item label="完工结算">{settledRows}</Descriptions.Item>
+            {canManageBusiness && <Descriptions.Item label="完工结算">{settledRows}</Descriptions.Item>}
             <Descriptions.Item label="错误 / 警告"><span className="error-text">{preview.error_count}</span> / <span className="warning-text">{preview.warning_count}</span></Descriptions.Item>
           </Descriptions>
           <Progress percent={percent} status={preview.error_count ? 'exception' : 'success'} />
           {preview.issues?.length ? (
             <Table rowKey={(row) => `${row.sheet}-${row.row}-${row.field}-${row.message}`} size="small" dataSource={preview.issues} columns={issueColumns} pagination={{ pageSize: 6 }} scroll={{ x: 650 }} />
           ) : <Alert type="success" showIcon icon={<CheckCircleOutlined />} title="预检通过，可以导入" />}
-          <Table className="production-import-table" rowKey="row_key" size="small" dataSource={preview.rows} columns={rowColumns} pagination={{ pageSize: 8 }} scroll={{ x: 2330 }} />
+          <Table className="production-import-table" rowKey="row_key" size="small" dataSource={preview.rows} columns={rowColumns} pagination={{ pageSize: 8 }} scroll={{ x: canManageBusiness ? 2330 : 1390 }} />
           <div className="import-commit-bar">
             <span>确认后将一次性写入 {validRows} 张生产订单。</span>
             <Space>

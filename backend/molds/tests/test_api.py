@@ -3,10 +3,13 @@ import os
 import tempfile
 
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group, Permission
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from rest_framework import serializers as drf_serializers
 from rest_framework.test import APIClient
+
+from erp.permissions import BUSINESS_MANAGER_GROUP_NAME, READ_ONLY_GROUP_NAME
 
 from molds.models import (
     Machine,
@@ -56,9 +59,82 @@ class AuthenticationAndCsrfTests(SeededRackMixin, TestCase):
         self.assertEqual(logged_in.status_code, 200)
         self.assertTrue(logged_in.json()["authenticated"])
         self.assertEqual(logged_in.json()["user"]["username"], "shared")
+        self.assertFalse(logged_in.json()["user"]["can_manage_business"])
+        self.assertIn("no-store", logged_in.headers["Cache-Control"])
 
         session = self.csrf_client.get("/api/auth/session/")
         self.assertTrue(session.json()["authenticated"])
+        self.assertFalse(session.json()["user"]["can_manage_business"])
+        self.assertIn("no-store", session.headers["Cache-Control"])
+
+    def test_session_refresh_follows_current_membership_with_read_only_precedence(self):
+        user = get_user_model().objects.create_user("synthetic-staff", is_staff=True)
+        manager = Group.objects.create(name=BUSINESS_MANAGER_GROUP_NAME)
+        read_only = Group.objects.create(name=READ_ONLY_GROUP_NAME)
+        self.csrf_client.force_login(user)
+        for groups, read, manage in (
+            ([], False, False),
+            ([manager], False, True),
+            ([manager, read_only], True, False),
+            ([], False, False),
+        ):
+            with self.subTest(groups=groups):
+                user.groups.set(groups)
+                payload = self.csrf_client.get("/api/auth/session/").json()["user"]
+                self.assertEqual(payload["read_only"], read)
+                self.assertEqual(payload["can_manage_business"], manage)
+
+    def test_superuser_keeps_login_and_business_access_without_group_setup(self):
+        user = get_user_model().objects.create_superuser(
+            "synthetic-superuser", password="synthetic-test-password"
+        )
+        response = self.csrf_client.post(
+            "/api/auth/login/",
+            {"username": user.username, "password": "synthetic-test-password"},
+            format="json",
+            HTTP_X_CSRFTOKEN=self._csrf_token(),
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["user"]["can_manage_business"])
+        user.groups.add(Group.objects.create(name=READ_ONLY_GROUP_NAME))
+        payload = self.csrf_client.get("/api/auth/session/").json()["user"]
+        self.assertTrue(payload["read_only"])
+        self.assertFalse(payload["can_manage_business"])
+
+    def test_only_superuser_can_change_user_membership_or_manage_auth_groups(self):
+        User = get_user_model()
+        target = User.objects.create_user("synthetic-employee")
+        staff = User.objects.create_user("synthetic-auth-staff", is_staff=True)
+        staff.user_permissions.set(Permission.objects.filter(
+            content_type__app_label="auth",
+            content_type__model__in=("user", "group"),
+        ))
+        group = Group.objects.create(name=BUSINESS_MANAGER_GROUP_NAME)
+        client = APIClient()
+        client.force_login(staff)
+        endpoints = (
+            (f"/admin/auth/user/{target.pk}/change/", {"groups": group.pk}),
+            (f"/admin/auth/user/{target.pk}/password/", {}),
+            (f"/admin/auth/group/{group.pk}/change/", {"name": "renamed"}),
+            (f"/admin/auth/group/{group.pk}/delete/", {"post": "yes"}),
+            ("/admin/auth/group/add/", {"name": "synthetic-new-group"}),
+        )
+        for url, payload in endpoints:
+            with self.subTest(url=url):
+                self.assertEqual(client.post(url, payload).status_code, 403)
+        self.assertFalse(target.groups.exists())
+        group.refresh_from_db()
+        self.assertEqual(group.name, BUSINESS_MANAGER_GROUP_NAME)
+
+        admin = User.objects.create_superuser("synthetic-auth-admin")
+        client.force_login(admin)
+        url = f"/admin/auth/user/{target.pk}/change/"
+        fields = {"username": target.username, "is_active": "on", "date_joined_0": "2026-12-11",
+                  "date_joined_1": "12:00:00"}
+        self.assertEqual(client.post(url, {**fields, "groups": group.pk}).status_code, 302)
+        self.assertTrue(target.groups.filter(pk=group.pk).exists())
+        self.assertEqual(client.post(url, fields).status_code, 302)
+        self.assertFalse(target.groups.exists())
 
     def test_bad_credentials_do_not_create_session(self):
         token = self._csrf_token()

@@ -4,7 +4,7 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { orderApi } from '../api/client'
 import { PageTitle } from '../components/PageTitle'
 import { TRACE_SECTIONS } from '../operations'
-import { safeBusinessReturn } from '../navigation'
+import { useBusinessReturn } from '../navigation'
 import { OrderCustomerInspectionPanel } from '../components/CustomerInspectionPanel'
 
 const quantity = (value: number | string | null, unit: string) => value === null ? '未登记/不适用' : `${value} ${unit}`
@@ -28,7 +28,7 @@ export function OrderOverviewPage() {
   })
   const data = summaryQuery.data || result.data
   const returnTo = params.get('return_to') || ''
-  const safeReturn = safeBusinessReturn(returnTo)
+  const safeReturn = useBusinessReturn(returnTo)
   const change = (values: Record<string, string>) => {
     const next = new URLSearchParams(params)
     Object.entries(values).forEach(([key, value]) => next.set(key, value))

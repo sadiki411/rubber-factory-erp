@@ -3,6 +3,7 @@ from rest_framework.routers import DefaultRouter
 
 from .views import (
     AnalyticsDashboardView,
+    AnalyticsRootView,
     ManualFinancialEntryViewSet,
     ManualPerformanceEntryViewSet,
     QualityEmployeeDetailView,
@@ -10,6 +11,7 @@ from .views import (
 
 
 router = DefaultRouter()
+router.APIRootView = AnalyticsRootView
 router.register(
     "manual-entries", ManualPerformanceEntryViewSet, basename="manual-performance-entry"
 )

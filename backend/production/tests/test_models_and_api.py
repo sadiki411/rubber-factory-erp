@@ -19,7 +19,7 @@ from molds.services import (
 from production.models import ProductionDailyLog, ProductionRun, ProductionStation
 from production.serializers import ProductionRunSerializer
 
-from .helpers import ProductionTestMixin
+from .helpers import ProductionTestMixin, grant_business_management
 
 
 class ProductionMetricTests(ProductionTestMixin, TestCase):
@@ -108,6 +108,7 @@ class ProductionSchemaTests(TestCase):
 
 class ProductionApiTests(ProductionTestMixin, TestCase):
     def setUp(self):
+        grant_business_management(self.user)
         self.client = APIClient()
         self.client.force_authenticate(self.user)
 

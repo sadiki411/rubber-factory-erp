@@ -3,6 +3,7 @@ import { Alert, App, Button, Card, Checkbox, Col, DatePicker, Drawer, Form, Inpu
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import dayjs, { type Dayjs } from 'dayjs'
 import { useEffect, useMemo } from 'react'
+import { useCanManageBusiness } from '../access'
 import { moldApi, orderApi, productionApi, productSpecificationApi, toList } from '../api/client'
 import { productionStationGroupLabel, productionStationNumber, requiresProductionUnloadTime } from '../production'
 import type { ProductSpecification, ProductionMold, ProductionRun, ProductionRunStatus, ProductionStation } from '../types'
@@ -60,6 +61,7 @@ export function ProductionRunDrawer(props: Props) {
 }
 
 function ProductionRunDrawerForm({ open, run, station, mountedMold, initialStatus = 'RUNNING', onClose, onSuccess }: Props) {
+  const canManageBusiness = useCanManageBusiness()
   const [form] = Form.useForm()
   const selectedStatus = Form.useWatch('status', form)
   const selectedStationId = Form.useWatch<number>('station_id', form)
@@ -160,7 +162,7 @@ function ProductionRunDrawerForm({ open, run, station, mountedMold, initialStatu
         queryClient.invalidateQueries({ queryKey: ['production'] }),
         queryClient.invalidateQueries({ queryKey: ['analytics'] }),
       ])
-      if (run?.is_settled && !result.is_settled) message.warning('价格或生产资料已变化，原完工结算已撤销，请重新结算。')
+      if (canManageBusiness && run?.is_settled && !result.is_settled) message.warning('价格或生产资料已变化，原完工结算已撤销，请重新结算。')
       else message.success(run ? '生产记录已更新' : '生产记录已创建')
       onSuccess?.(result)
       onClose()
@@ -297,6 +299,10 @@ function ProductionRunDrawerForm({ open, run, station, mountedMold, initialStatu
     delete apiValues.order_targets
     delete apiValues.order_ids
     delete apiValues.is_trial_task
+    if (!canManageBusiness) {
+      delete apiValues.unit_price
+      delete apiValues.material_unit_price
+    }
     const payload = {
       ...apiValues,
       loaded_at: values.loaded_at ? values.loaded_at.toISOString() : null,
@@ -579,7 +585,7 @@ function ProductionRunDrawerForm({ open, run, station, mountedMold, initialStatu
           ]}><DatePicker showTime format="YYYY-MM-DD HH:mm" style={{ width: '100%' }} /></Form.Item></Col>}
         </Row>}
 
-        <div className="production-form-section">胶料与结算单价</div>
+        <div className="production-form-section">{canManageBusiness ? '胶料与结算单价' : '胶料'}</div>
         <Row gutter={14}>
           <Col xs={24} sm={12}><Form.Item name="compound_size" label="胶料尺寸"><Input placeholder="例如 长300×厚4" /></Form.Item></Col>
           <Col xs={12} sm={6}><Form.Item name="large_strip_weight_g" label="大条条重(g)" extra="成型前排料"><InputNumber min={0} precision={2} style={{ width: '100%' }} /></Form.Item></Col>
@@ -587,8 +593,10 @@ function ProductionRunDrawerForm({ open, run, station, mountedMold, initialStatu
           <Col xs={12} sm={6}><Form.Item name="small_strip_weight_g" label="小条条重(g)" extra="补料，没有可留空"><InputNumber min={0} precision={2} style={{ width: '100%' }} /></Form.Item></Col>
           <Col xs={12} sm={6}><Form.Item name="small_strip_count" label="小条数量"><InputNumber min={1} precision={0} style={{ width: '100%' }} /></Form.Item></Col>
           <Col xs={24}><Typography.Text type="secondary">大条和小条只用于计算成型前一模排料总重，不代表成品重量，也不进入库存。</Typography.Text></Col>
-          <Col xs={12}><Form.Item name="unit_price" label="成品单价(元/件)"><InputNumber min={0} precision={4} style={{ width: '100%' }} /></Form.Item></Col>
-          <Col xs={12}><Form.Item name="material_unit_price" label="材料单价(元/kg)"><InputNumber min={0} precision={4} style={{ width: '100%' }} /></Form.Item></Col>
+          {canManageBusiness && <>
+            <Col xs={12}><Form.Item name="unit_price" label="成品单价(元/件)"><InputNumber min={0} precision={4} style={{ width: '100%' }} /></Form.Item></Col>
+            <Col xs={12}><Form.Item name="material_unit_price" label="材料单价(元/kg)"><InputNumber min={0} precision={4} style={{ width: '100%' }} /></Form.Item></Col>
+          </>}
         </Row>
         <Form.Item name="notes" label="备注"><Input.TextArea rows={3} maxLength={500} showCount /></Form.Item>
       </Form>

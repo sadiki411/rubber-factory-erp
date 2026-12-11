@@ -257,6 +257,8 @@ class ProductionImportOrderLinkageTests(ProductionTestMixin, TestCase):
                             "specification": "IMPORT-SPEC",
                             "material": "IMPORT-MATERIAL",
                             "order_quantity": 321,
+                            "unit_price": None,
+                            "material_unit_price": None,
                         }
                     ]
                 )

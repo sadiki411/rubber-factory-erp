@@ -1,5 +1,7 @@
 from django.contrib import admin
 
+from erp.permissions import can_manage_business
+
 from .models import (
     ProductionDailyLog,
     ProductionImportBatch,
@@ -21,8 +23,25 @@ class ProductionDailyLogInline(admin.TabularInline):
     extra = 0
 
 
+class ProductionFinancialAdmin(admin.ModelAdmin):
+    def has_module_permission(self, request):
+        return can_manage_business(request.user) and super().has_module_permission(request)
+
+    def has_view_permission(self, request, obj=None):
+        return can_manage_business(request.user) and super().has_view_permission(request, obj)
+
+    def has_add_permission(self, request):
+        return can_manage_business(request.user) and super().has_add_permission(request)
+
+    def has_change_permission(self, request, obj=None):
+        return can_manage_business(request.user) and super().has_change_permission(request, obj)
+
+    def has_delete_permission(self, request, obj=None):
+        return can_manage_business(request.user) and super().has_delete_permission(request, obj)
+
+
 @admin.register(ProductionRun)
-class ProductionRunAdmin(admin.ModelAdmin):
+class ProductionRunAdmin(ProductionFinancialAdmin):
     list_display = (
         "order_no",
         "station",
@@ -61,7 +80,7 @@ class ProductionDailyLogAdmin(admin.ModelAdmin):
 
 
 @admin.register(ProductionSettlementRevision)
-class ProductionSettlementRevisionAdmin(admin.ModelAdmin):
+class ProductionSettlementRevisionAdmin(ProductionFinancialAdmin):
     list_display = (
         "run",
         "revision_no",
@@ -101,7 +120,7 @@ class ProductionSettlementRevisionAdmin(admin.ModelAdmin):
 
 
 @admin.register(ProductionImportBatch)
-class ProductionImportBatchAdmin(admin.ModelAdmin):
+class ProductionImportBatchAdmin(ProductionFinancialAdmin):
     list_display = ("id", "original_name", "status", "created_by", "created_at", "committed_at")
     list_filter = ("status", "created_at")
     search_fields = ("id", "original_name", "created_by__username")

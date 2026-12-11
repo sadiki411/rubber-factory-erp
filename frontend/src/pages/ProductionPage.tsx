@@ -20,7 +20,7 @@ import { StationStartDrawer } from '../components/StationStartDrawer'
 import { formatProductionDate, isKeyboardActivationKey, productionReminderKey, productionStationGroupLabel, productionStationNumber } from '../production'
 import type { ApiList, MoldAsset, ProductionBoardStation, ProductionMold, ProductionRun, ProductionRunStatus, ProductionStation } from '../types'
 import { moldModelOf } from '../types'
-import { useReadOnly } from '../access'
+import { useCanManageBusiness, useReadOnly } from '../access'
 
 const STATUS_META: Record<ProductionRunStatus, { text: string; color: string }> = {
   PLANNED: { text: '待上机', color: 'blue' },
@@ -51,6 +51,7 @@ function settlementProfit(record: ProductionRun) {
 
 export function ProductionPage() {
   const readOnly = useReadOnly()
+  const canManageBusiness = useCanManageBusiness()
   const { message, notification } = App.useApp()
   const screens = Grid.useBreakpoint()
   const mobile = screens.md === false
@@ -159,12 +160,12 @@ export function ProductionPage() {
     { title: '订单累计模数', key: 'molds', width: 135, render: (_, record) => `${numberText(record.produced_mold_count, 0)} / ${numberText(record.planned_mold_count, 0)}` },
     { title: '订单累计进度', dataIndex: 'progress_percent', width: 145, render: (value) => <Progress percent={Math.round(Number(value || 0))} size="small" /> },
     { title: '订单累计工时', dataIndex: 'actual_hours', width: 115, render: (value) => `${numberText(value)}h` },
-    { title: '结算利润', key: 'settlement_profit', width: 125, render: (_, record) => settlementProfit(record) },
+    { title: '结算利润', key: 'settlement_profit', width: 125, hidden: !canManageBusiness, render: (_, record) => settlementProfit(record) },
     {
       title: '操作', key: 'actions', fixed: 'right', width: 70,
       render: (_, record) => (
         <Dropdown trigger={['click']} menu={{ items: [
-          { key: 'detail', label: readOnly ? '查看生产记录' : '日报 / 完工结算' },
+          { key: 'detail', label: canManageBusiness ? '日报 / 完工结算' : readOnly ? '查看生产记录' : '查看生产日报' },
           { key: 'flow-cards', label: <a href={`/flow-cards?run_id=${record.id}&return_to=${encodeURIComponent(location.pathname + location.search)}`}>工序流转卡</a> },
           ...(!readOnly ? [{ key: 'edit', label: '编辑生产资料' }] : []),
         ], onClick: ({ key }) => { if (key === 'flow-cards') return; return key === 'edit' ? setFormTarget({ run: record }) : void showRun(record) } }}>
@@ -209,7 +210,7 @@ export function ProductionPage() {
 
       <section className="production-record-section">
         <div className="section-heading">
-          <div><Typography.Title level={3}>每日生产台账</Typography.Title><Typography.Text type="secondary">按日期在线查看和编辑订单、人员日报；模数、进度和工时为订单累计，利润仅在完工结算后显示。</Typography.Text></div>
+          <div><Typography.Title level={3}>每日生产台账</Typography.Title><Typography.Text type="secondary">按日期查看订单与人员日报。模数、进度和工时为订单累计。</Typography.Text></div>
           <Button icon={<DownloadOutlined />} href={productionImportApi.templateUrl}>下载填写模板</Button>
         </div>
         <Card className="filter-card production-filter-card">
@@ -249,7 +250,7 @@ export function ProductionPage() {
                 {record.mold && <Typography.Text type="secondary">模具 {record.mold.model_code} · {record.mold.asset_code}</Typography.Text>}
                 <div className="mobile-production-times"><span>上模 {formatProductionDate(record.loaded_at, 'MM-DD HH:mm')}</span><span>换模 {formatProductionDate(record.expected_change_at, 'MM-DD HH:mm')}</span></div>
                 <Progress percent={Math.round(Number(record.progress_percent || 0))} size="small" />
-                <div className="mobile-production-footer"><span>累计模数 {numberText(record.produced_mold_count, 0)}/{numberText(record.planned_mold_count, 0)}</span><span>{settlementProfit(record)}</span></div>
+                <div className="mobile-production-footer"><span>累计模数 {numberText(record.produced_mold_count, 0)}/{numberText(record.planned_mold_count, 0)}</span>{canManageBusiness && <span>{settlementProfit(record)}</span>}</div>
               </Card>
             )) : <Empty description="当日暂无生产记录" />}
             {total > pageSize && <Pagination current={page} pageSize={pageSize} total={total} onChange={setPage} showSizeChanger={false} />}

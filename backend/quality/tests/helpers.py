@@ -1,15 +1,25 @@
 from datetime import timedelta
 
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
 from django.utils import timezone
 from rest_framework.test import APIClient
 
+from erp.permissions import BUSINESS_MANAGER_GROUP_NAME
 from quality.models import (
     QualityEmployee,
     QualityOrder,
     QualityShipment,
     ReturnRework,
 )
+
+
+def business_manager_client():
+    manager = get_user_model().objects.create_user(username="quality-business-manager")
+    manager.groups.add(Group.objects.get_or_create(name=BUSINESS_MANAGER_GROUP_NAME)[0])
+    client = APIClient()
+    client.force_authenticate(manager)
+    return client
 
 
 def response_results(response):

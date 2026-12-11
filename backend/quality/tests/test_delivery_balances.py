@@ -21,7 +21,7 @@ from quality.services import (
     shipment_inspectors, shipment_reporting_lines,
 )
 
-from .helpers import QualityTestMixin
+from .helpers import QualityTestMixin, business_manager_client
 
 
 class DeliveryBalanceTests(QualityTestMixin, TestCase):
@@ -220,9 +220,10 @@ class DeliveryBalanceTests(QualityTestMixin, TestCase):
             created_at=datetime(2026, 12, 1, tzinfo=datetime_timezone.utc),
         )
         self.returned(case, lines[0], 100, lines[0].order_allocations.get())
+        manager_client = business_manager_client()
         for day, shipped, returned in (("2026-10-31", 100, 0), ("2026-11-01", 200, 100)):
             filters = {"date_from": day, "date_to": day}
-            dashboard_response = self.client.get("/api/analytics/dashboard/", filters)
+            dashboard_response = manager_client.get("/api/analytics/dashboard/", filters)
             summary_response = self.client.get("/api/quality/summary/", filters)
             self.assertEqual(dashboard_response.status_code, 200)
             self.assertEqual(summary_response.status_code, 200)
@@ -230,7 +231,7 @@ class DeliveryBalanceTests(QualityTestMixin, TestCase):
             for total in (dashboard["quality"]["total"], summary_response.json()["totals"]):
                 self.assertEqual(total["shipped_quantity"], shipped)
                 self.assertEqual(total["returned_quantity"], returned)
-            detail_response = self.client.get(
+            detail_response = manager_client.get(
                 "/api/analytics/quality-employee-details/",
                 dict(filters, quality_employee_id=self.inspector.pk),
             )

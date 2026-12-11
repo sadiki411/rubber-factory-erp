@@ -211,6 +211,32 @@ class ProductionEmployeeIdentityMatch(TimeStampedModel):
         return f"{self.source_name} - {self.get_status_display()}"
 
 
+PRODUCTION_FINANCIAL_INPUT_FIELDS = frozenset({
+    "unit_price",
+    "material_unit_price",
+    "actual_good_quantity",
+    "actual_defective_quantity",
+    "total_material_kg",
+    "labor_cost",
+    "energy_cost",
+    "other_cost",
+    "settlement_notes",
+})
+PRODUCTION_FINANCIAL_FIELDS = PRODUCTION_FINANCIAL_INPUT_FIELDS | {
+    "is_settled",
+    "settled_at",
+    "settled_by",
+    "settled_by_id",
+    "settled_by_name",
+    "good_quantity",
+    "defective_quantity",
+    "material_kg",
+    "revenue",
+    "total_cost",
+    "profit",
+}
+
+
 class ProductionRun(TimeStampedModel):
     class Status(models.TextChoices):
         PLANNED = "PLANNED", "待上机"

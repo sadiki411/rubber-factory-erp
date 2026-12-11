@@ -17,7 +17,7 @@ from production.models import ProductionDailyLog, ProductionRecordAudit, Product
 from production.ledger_imports import create_ledger_template
 from production.ocr import _extract_log_rows, _extract_task
 
-from .helpers import ProductionTestMixin
+from .helpers import ProductionTestMixin, grant_business_management
 from production.serializers import ProductionCounterLogSerializer
 
 
@@ -385,6 +385,7 @@ class ProductionCounterLedgerApiTests(ProductionTestMixin, TestCase):
         self.assertIn("CANCELLED", [item["action"] for item in audits.json()])
 
     def test_cancel_entire_ledger_task_removes_it_from_all_production_statistics(self):
+        grant_business_management(self.user)
         run = self.create_task()
         first = self.add_counter(run["id"], 100, operator="张三").json()
         self.add_counter(run["id"], 180, operator="李四")

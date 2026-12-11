@@ -9,13 +9,14 @@ from django.db.models import Max
 from django.utils import timezone
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
-
+from erp.permissions import BusinessManagementRequired, can_manage_business
 from molds.models import MoldAsset, RackSlot
 from molds.serializers import MachineSerializer
 from orders.models import ProductSpecification
 from quality.models import QualityEmployee, QualityOrder
 
 from .models import (
+    PRODUCTION_FINANCIAL_FIELDS,
     ProductionDailyLog,
     ProductionEmployeeIdentityMatch,
     ProductionRecordAudit,
@@ -611,6 +612,25 @@ class ProductionRunSerializer(serializers.ModelSerializer):
             "expected_change_at": {"required": False, "allow_null": True},
             "material_changed_at": {"required": False, "allow_null": True},
         }
+
+    def get_fields(self):
+        fields = super().get_fields()
+        request = self.context.get("request")
+        if request is not None and not can_manage_business(request.user):
+            for name in PRODUCTION_FINANCIAL_FIELDS:
+                fields.pop(name, None)
+        return fields
+
+    def to_internal_value(self, data):
+        request = self.context.get("request")
+        if (
+            hasattr(data, "keys")
+            and not PRODUCTION_FINANCIAL_FIELDS.isdisjoint(data.keys())
+            and request is not None
+            and not can_manage_business(request.user)
+        ):
+            raise BusinessManagementRequired()
+        return super().to_internal_value(data)
 
     def get_created_by_name(self, obj) -> str:
         return obj.created_by.get_full_name() or obj.created_by.get_username()
@@ -1590,6 +1610,20 @@ class ProductionRecordAuditSerializer(serializers.ModelSerializer):
 
     def get_changed_by_name(self, obj) -> str:
         return obj.changed_by.get_full_name() or obj.changed_by.get_username()
+
+    def to_representation(self, instance):
+        payload = super().to_representation(instance)
+        request = self.context.get("request")
+        if request is not None and not can_manage_business(request.user):
+            for key in ("before", "after"):
+                values = payload.get(key)
+                if isinstance(values, dict):
+                    payload[key] = {
+                        name: value
+                        for name, value in values.items()
+                        if name not in {"was_settled", "settlement_invalidated"}
+                    }
+        return payload
 
 
 class CompleteProductionRunSerializer(serializers.Serializer):

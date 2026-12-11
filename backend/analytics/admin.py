@@ -1,5 +1,7 @@
 from django.contrib import admin
 
+from erp.permissions import can_manage_business
+
 from .models import ManualFinancialEntry, ManualPerformanceEntry
 
 
@@ -11,6 +13,18 @@ class SoftVoidAdminMixin:
         "created_at",
         "updated_at",
     )
+
+    def has_module_permission(self, request):
+        return can_manage_business(request.user) and super().has_module_permission(request)
+
+    def has_view_permission(self, request, obj=None):
+        return can_manage_business(request.user) and super().has_view_permission(request, obj)
+
+    def has_add_permission(self, request):
+        return can_manage_business(request.user) and super().has_add_permission(request)
+
+    def has_change_permission(self, request, obj=None):
+        return can_manage_business(request.user) and super().has_change_permission(request, obj)
 
     def has_delete_permission(self, request, obj=None):
         return False

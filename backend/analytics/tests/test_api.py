@@ -2,12 +2,14 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
-from django.contrib.auth.models import Group
+from django.contrib.auth.models import Group, Permission
 from django.test import TestCase
+from django.urls import reverse
 from django.utils import timezone
 from rest_framework.test import APIClient
 
 from analytics.models import ManualFinancialEntry, ManualPerformanceEntry
+from erp.permissions import BUSINESS_MANAGER_GROUP_NAME, READ_ONLY_GROUP_NAME
 from production.models import (
     ProductionDailyLog,
     ProductionRun,
@@ -71,18 +73,13 @@ class AnalyticsApiTests(TestCase):
         self.assertEqual(people[assistant.pk]["production_days"], 1)
         self.assertEqual(sum(row["automatic_produced_mold_count"] for row in data["daily_trend"]), 10)
 
-    def test_employee_details_remain_read_only_and_do_not_create_business_records(self):
-        from erp.permissions import READ_ONLY_GROUP_NAME
-
+    def test_authorized_employee_detail_read_does_not_change_business_records(self):
         day = timezone.localdate()
         self.create_automatic_records(day)
-        self.user.groups.add(Group.objects.create(name=READ_ONLY_GROUP_NAME))
         counts = (QualityShipment.objects.count(), QualityShipmentBatch.objects.count(), QualityReworkCase.objects.count())
         response = self.client.get("/api/analytics/quality-employee-details/", {"date_from": day.isoformat(), "date_to": day.isoformat(), "quality_employee_id": self.inspector.pk})
         self.assertEqual(response.status_code, 200, response.content)
         self.assertEqual(counts, (QualityShipment.objects.count(), QualityShipmentBatch.objects.count(), QualityReworkCase.objects.count()))
-        write = self.client.post("/api/analytics/manual-entries/", {}, format="json")
-        self.assertEqual(write.status_code, 403, write.content)
 
     def test_employee_source_details_include_legacy_returns_and_match_dashboard(self):
         day = timezone.localdate()
@@ -103,6 +100,7 @@ class AnalyticsApiTests(TestCase):
         cls.user = get_user_model().objects.create_user(
             username="analytics-user", password="analytics-password"
         )
+        cls.user.groups.add(Group.objects.create(name=BUSINESS_MANAGER_GROUP_NAME))
         seed_default_stations()
         cls.stations = list(
             ProductionStation.objects.select_related("machine").order_by("code")
@@ -1004,3 +1002,143 @@ class AnalyticsApiTests(TestCase):
         financial_ids = {item["id"] for item in financial.json()["results"]}
         self.assertEqual(financial_ids, {finance_b.pk})
         self.assertNotIn(finance_a.pk, financial_ids)
+
+
+class AnalyticsAccessTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        users = get_user_model().objects
+        managers = Group.objects.create(name=BUSINESS_MANAGER_GROUP_NAME)
+        read_only = Group.objects.create(name=READ_ONLY_GROUP_NAME)
+        cls.employee = users.create_user(username="employee")
+        cls.staff = users.create_user(username="staff", is_staff=True)
+        cls.manager = users.create_user(username="manager")
+        cls.reviewer = users.create_user(username="reviewer")
+        cls.overlap = users.create_user(username="overlap", is_staff=True)
+        cls.superuser = users.create_superuser(username="superuser")
+        cls.read_only_superuser = users.create_superuser(username="read-only-superuser")
+        for user in (cls.manager, cls.overlap):
+            user.groups.add(managers)
+        for user in (cls.reviewer, cls.overlap, cls.read_only_superuser):
+            user.groups.add(read_only)
+
+        admin_permissions = Permission.objects.filter(content_type__app_label="analytics")
+        for user in (cls.staff, cls.overlap):
+            user.user_permissions.add(*admin_permissions)
+
+        cls.inspector = QualityEmployee.objects.create(
+            name="权限验收员", role=QualityEmployee.Role.INSPECTOR
+        )
+        day = timezone.localdate()
+        cls.performance_payload = {
+            "entry_date": day.isoformat(),
+            "entry_type": ManualPerformanceEntry.EntryType.QUALITY,
+            "quality_employee_id": cls.inspector.pk,
+            "inspection_quantity": 18,
+            "qualified_quantity": 18,
+        }
+        cls.financial_payload = {
+            "occurred_on": day.isoformat(),
+            "direction": ManualFinancialEntry.Direction.EXPENSE,
+            "category": ManualFinancialEntry.Category.ENERGY,
+            "amount": "74.00",
+            "description": "合成能耗记录",
+        }
+        cls.performance = ManualPerformanceEntry.objects.create(
+            **cls.performance_payload, created_by=cls.manager
+        )
+        cls.financial = ManualFinancialEntry.objects.create(
+            **cls.financial_payload, created_by=cls.manager
+        )
+
+    def test_denied_accounts_cannot_read_or_change_analytics(self):
+        client = APIClient()
+        collection_urls = [
+            ("/api/analytics/manual-entries/", self.performance.pk, self.performance_payload),
+            ("/api/analytics/financial-entries/", self.financial.pk, self.financial_payload),
+        ]
+        employee_url = (
+            f"/api/analytics/quality-employee-details/?quality_employee_id={self.inspector.pk}"
+        )
+        read_urls = ("/api/analytics/", "/api/analytics/dashboard/", employee_url)
+        before = (
+            list(ManualPerformanceEntry.objects.values()),
+            list(ManualFinancialEntry.objects.values()),
+        )
+        for user in (
+            None, self.employee, self.staff, self.reviewer, self.overlap, self.read_only_superuser
+        ):
+            client.force_authenticate(user)
+            for url in read_urls:
+                with self.subTest(user=user, url=url):
+                    self.assertEqual(client.get(url).status_code, 403)
+            for collection, pk, payload in collection_urls:
+                detail = f"{collection}{pk}/"
+                for verb, url, body in (
+                    ("get", f"{collection}?include_voided=1", None),
+                    ("get", detail, None),
+                    ("post", collection, payload),
+                    ("patch", detail, {"notes": "越权写入"}),
+                    ("put", detail, payload),
+                    ("post", f"{detail}void/", {"void_reason": "越权作废"}),
+                    ("post", f"{detail}restore/", {}),
+                    ("delete", detail, {}),
+                ):
+                    with self.subTest(user=user, verb=verb, url=url):
+                        request = getattr(client, verb)
+                        response = request(url) if body is None else request(url, body, format="json")
+                        self.assertEqual(response.status_code, 403)
+        self.assertEqual(
+            before,
+            (list(ManualPerformanceEntry.objects.values()), list(ManualFinancialEntry.objects.values())),
+        )
+
+    def test_manager_and_superuser_can_use_analytics_without_response_cache(self):
+        client = APIClient()
+        paths = (
+            "",
+            "dashboard/",
+            "manual-entries/",
+            "financial-entries/",
+            f"quality-employee-details/?quality_employee_id={self.inspector.pk}",
+        )
+        for user in (self.manager, self.superuser):
+            client.force_authenticate(user)
+            with self.subTest(user=user):
+                for path in paths:
+                    response = client.get(f"/api/analytics/{path}")
+                    self.assertEqual(response.status_code, 200, response.content)
+                    self.assertIn("no-store", response["Cache-Control"])
+
+    def test_manager_can_create_update_void_and_restore_finance(self):
+        client = APIClient()
+        client.force_authenticate(self.manager)
+        endpoint = "/api/analytics/financial-entries/"
+        created = client.post(endpoint, self.financial_payload, format="json")
+        self.assertEqual(created.status_code, 201, created.content)
+        entry = ManualFinancialEntry.objects.get(pk=created.json()["id"])
+        self.assertEqual(entry.created_by_id, self.manager.pk)
+        detail = f"{endpoint}{entry.pk}/"
+        updated = client.patch(detail, {"amount": "75.00"}, format="json")
+        self.assertEqual(updated.status_code, 200, updated.content)
+        self.assertEqual(updated.json()["amount"], "75.00")
+        self.assertEqual(client.post(f"{detail}void/", {}, format="json").status_code, 200)
+        self.assertIsNotNone(client.get(f"{detail}?include_voided=1").json()["voided_at"])
+        self.assertEqual(client.post(f"{detail}restore/", {}, format="json").status_code, 200)
+        self.assertIsNone(client.get(detail).json()["voided_at"])
+        self.assertEqual(client.delete(detail).status_code, 204)
+        entry.refresh_from_db()
+        self.assertEqual(entry.voided_by_id, self.manager.pk)
+
+    def test_analytics_admin_requires_business_access_as_well_as_model_permissions(self):
+        for user in (self.staff, self.overlap, self.read_only_superuser, self.superuser):
+            self.client.force_login(user)
+            expected = 200 if user == self.superuser else 403
+            for model, pk in (
+                ("manualperformanceentry", self.performance.pk),
+                ("manualfinancialentry", self.financial.pk),
+            ):
+                for action, args in (("changelist", ()), ("change", (pk,)), ("add", ())):
+                    with self.subTest(user=user, model=model, action=action):
+                        url = reverse(f"admin:analytics_{model}_{action}", args=args)
+                        self.assertEqual(self.client.get(url).status_code, expected)

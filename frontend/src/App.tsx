@@ -1,10 +1,12 @@
 import { Alert, Button, Result, Skeleton } from 'antd'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { type QueryClient, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
-import { lazy, Suspense } from 'react'
+import { lazy, Suspense, useEffect } from 'react'
 import { authApi, ApiError } from './api/client'
+import { BUSINESS_ACCESS_DENIED, canManageBusiness } from './access'
 import { AppShell } from './components/AppShell'
 import { LoginPage } from './pages/LoginPage'
+import type { SessionResponse } from './types'
 
 const DashboardPage = lazy(() => import('./pages/DashboardPage').then((module) => ({ default: module.DashboardPage })))
 const AnalyticsPage = lazy(() => import('./pages/AnalyticsPage').then((module) => ({ default: module.AnalyticsPage })))
@@ -28,6 +30,23 @@ const InventoryLocationPage = lazy(() => import('./pages/InventoryPage').then((m
 const MoldRackLocationPage = lazy(() => import('./pages/MoldRackLocationPage').then((module) => ({ default: module.MoldRackLocationPage })))
 const PublicInventoryLocationPage = lazy(() => import('./pages/PublicInventoryLocationPage').then((module) => ({ default: module.PublicInventoryLocationPage })))
 
+const sessionKey = ['session'] as const
+
+function sessionScope(session?: SessionResponse) {
+  const user = session?.authenticated ? session.user : undefined
+  return user ? `${user.id}:${Boolean(user.read_only)}:${canManageBusiness(user)}` : 'anonymous'
+}
+
+function clearSessionData(queryClient: QueryClient) {
+  // Production replies and open drawers can contain settlements as well as analysis data.
+  queryClient.removeQueries({ predicate: ({ queryKey }) => queryKey[0] !== 'session' })
+  queryClient.getMutationCache().clear()
+}
+
+function BusinessForbidden() {
+  return <Result status="403" title="无权查看经营与绩效数据" extra={<Button type="primary" href="/">返回工作台</Button>} />
+}
+
 export function App() {
   const location = useLocation()
   const queryClient = useQueryClient()
@@ -37,12 +56,38 @@ export function App() {
   const manageMoldRack = moldRackPath && appWebView && new URLSearchParams(location.search).get('mode') === 'manage'
   const publicLocationPath = (moldRackPath && !manageMoldRack) || (inventoryLocationPath && !appWebView)
   const sessionQuery = useQuery({
-    queryKey: ['session'],
-    queryFn: authApi.session,
+    queryKey: sessionKey,
+    queryFn: async ({ signal }) => {
+      try {
+        const session = await authApi.session(signal)
+        if (!signal.aborted && sessionScope(queryClient.getQueryData(sessionKey)) !== sessionScope(session)) clearSessionData(queryClient)
+        return session
+      } catch (error) {
+        if (signal.aborted || !(error instanceof ApiError) || error.status !== 401) throw error
+        clearSessionData(queryClient)
+        return { authenticated: false } satisfies SessionResponse
+      }
+    },
     enabled: !publicLocationPath,
-    retry: (count, error) => !(error instanceof ApiError && error.status === 401) && count < 2,
-    staleTime: 5 * 60 * 1000,
+    retry: 2,
+    refetchOnWindowFocus: 'always',
+    refetchOnReconnect: 'always',
+    refetchInterval: 60_000,
   })
+
+  useEffect(() => {
+    function onDenied() {
+      const session = queryClient.getQueryData<SessionResponse>(sessionKey)
+      if (!session?.authenticated || !canManageBusiness(session.user) || !session.user) return
+
+      void queryClient.cancelQueries({ queryKey: sessionKey, exact: true })
+      clearSessionData(queryClient)
+      queryClient.setQueryData<SessionResponse>(sessionKey, { ...session, user: { ...session.user, can_manage_business: false } })
+      void queryClient.invalidateQueries({ queryKey: sessionKey, exact: true })
+    }
+    window.addEventListener(BUSINESS_ACCESS_DENIED, onDenied)
+    return () => window.removeEventListener(BUSINESS_ACCESS_DENIED, onDenied)
+  }, [queryClient])
 
   if (publicLocationPath) {
     return (
@@ -59,8 +104,7 @@ export function App() {
     return <div className="boot-screen"><div className="boot-logo">橡</div><Skeleton active paragraph={{ rows: 2 }} /></div>
   }
 
-  const unauthenticated = sessionQuery.isError && sessionQuery.error instanceof ApiError && sessionQuery.error.status === 401
-  if (sessionQuery.isError && !unauthenticated) {
+  if (sessionQuery.isError && !sessionQuery.data) {
     return (
       <div className="fatal-screen">
         <Alert type="error" showIcon title="无法连接到系统服务" description={(sessionQuery.error as Error).message} />
@@ -69,10 +113,12 @@ export function App() {
     )
   }
 
-  if (unauthenticated || !sessionQuery.data?.authenticated) {
+  if (!sessionQuery.data?.authenticated) {
     return <LoginPage onLogin={async (username, password) => {
       const session = await authApi.login(username, password)
-      queryClient.setQueryData(['session'], session)
+      await queryClient.cancelQueries({ queryKey: sessionKey, exact: true })
+      clearSessionData(queryClient)
+      queryClient.setQueryData(sessionKey, session)
     }} />
   }
 
@@ -82,10 +128,11 @@ export function App() {
     window.location.assign('/')
   }
 
+  const manageBusiness = canManageBusiness(sessionQuery.data.user)
   return (
     <Suspense fallback={<div className="route-loading"><Skeleton active /></div>}>
       <Routes>
-        <Route element={<AppShell user={sessionQuery.data.user} onLogout={logout} />}>
+        <Route element={<AppShell key={sessionScope(sessionQuery.data)} user={sessionQuery.data.user} onLogout={logout} />}>
           <Route index element={<OperationsPage />} />
           <Route path="mold-search" element={<DashboardPage />} />
           <Route path="product-specifications" element={<ProductSpecificationsPage />} />
@@ -98,7 +145,7 @@ export function App() {
           <Route path="flow-cards" element={<FlowCardsPage />} />
           <Route path="flow-cards/cards/:id" element={<FlowCardDetailPage />} />
           <Route path="quality" element={<QualityPage />} />
-          <Route path="analytics" element={<AnalyticsPage />} />
+          <Route path="analytics" element={manageBusiness ? <AnalyticsPage /> : <BusinessForbidden />} />
           <Route path="molds" element={<MoldsPage />} />
           <Route path="molds/:id" element={<MoldDetailPage />} />
           <Route path="racks" element={<RacksPage />} />

@@ -1,5 +1,5 @@
 import { useReadOnly } from '../access'
-import { safeBusinessReturn } from '../navigation'
+import { useBusinessReturn } from '../navigation'
 import { EditOutlined, FileExcelOutlined, HistoryOutlined, PlusOutlined, SearchOutlined, WarningOutlined } from '@ant-design/icons'
 import { Alert, Button, Card, Descriptions, Drawer, Empty, Grid, Input, List, Pagination, Select, Space, Table, Tabs, Tag, Typography } from 'antd'
 import type { TableColumnsType } from 'antd'
@@ -143,7 +143,7 @@ export function OrdersPage() {
   const [showTargetReceipt, setShowTargetReceipt] = useState(true)
   const targetReceiptId = Number(new URLSearchParams(window.location.search).get('receipt_id')) || undefined
   const targetReceiptQuery = useQuery({ queryKey: ['material-receipts', 'detail', targetReceiptId], queryFn: () => materialReceiptApi.detail(targetReceiptId!), enabled: Boolean(targetReceiptId), retry: false })
-  const analysisReturn = safeBusinessReturn(new URLSearchParams(window.location.search).get('return_to'), '')
+  const analysisReturn = useBusinessReturn(new URLSearchParams(window.location.search).get('return_to'), '')
   const screens = Grid.useBreakpoint()
   const mobile = screens.md === false
   const compactTable = screens.xxl === false

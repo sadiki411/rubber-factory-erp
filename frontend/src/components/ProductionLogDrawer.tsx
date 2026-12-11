@@ -11,7 +11,7 @@ import { ProductionPauseResumeDrawer } from './ProductionPauseResumeDrawer'
 import { ProductionFinalYieldDrawer } from './ProductionFinalYieldDrawer'
 import { ProductionSettlement } from './ProductionSettlement'
 import { ProductionRunParameters } from './ProductionRunParameters'
-import { useReadOnly } from '../access'
+import { useCanManageBusiness, useReadOnly } from '../access'
 
 const STATUS_META = {
   PLANNED: { text: '待上机', color: 'blue' },
@@ -38,6 +38,7 @@ interface Props {
 
 export function ProductionLogDrawer({ open, run, onClose, onRunChange, onEdit, onRequestCompleteAndPutaway }: Props) {
   const readOnly = useReadOnly()
+  const canManageBusiness = useCanManageBusiness()
   const [form] = Form.useForm()
   const { message, modal } = App.useApp()
   const queryClient = useQueryClient()
@@ -76,7 +77,7 @@ export function ProductionLogDrawer({ open, run, onClose, onRunChange, onEdit, o
         queryClient.invalidateQueries({ queryKey: ['analytics'] }),
       ])
       const wasEditing = !!editingLog
-      const invalidatedSettlement = !!run?.is_settled && !result.is_settled
+      const invalidatedSettlement = canManageBusiness && !!run?.is_settled && !result.is_settled
       setEditingLog(undefined)
       form.resetFields()
       form.setFieldsValue({ date: defaultProductionLogDate(result.loaded_at, result.unloaded_at), operator: String(values.operator || '').trim() })
@@ -212,7 +213,7 @@ export function ProductionLogDrawer({ open, run, onClose, onRunChange, onEdit, o
   const canCreateDailyLog = !!run && canCreateProductionDailyLog(run.status, !!run.loaded_at)
   const showDailyLogForm = !readOnly && (canCreateDailyLog || !!editingLog)
   const canSettle = !!run && canSettleProductionRun(run.status, !!run.loaded_at)
-  const willInvalidateSettlement = !!run?.is_settled && (!editingLog || Number(enteredMoldCount) !== Number(editingLog.produced_mold_count))
+  const willInvalidateSettlement = canManageBusiness && !!run?.is_settled && (!editingLog || Number(enteredMoldCount) !== Number(editingLog.produced_mold_count))
   return (
     <>
     <Drawer
@@ -282,9 +283,9 @@ export function ProductionLogDrawer({ open, run, onClose, onRunChange, onEdit, o
               <Descriptions.Item label="已产模数">{numberText(run.produced_mold_count, 0)}</Descriptions.Item>
               <Descriptions.Item label="欠模数">{numberText(run.remaining_mold_count, 0)}</Descriptions.Item>
               <Descriptions.Item label="实际工时">{numberText(run.actual_hours)} 小时</Descriptions.Item>
-              <Descriptions.Item label="结算状态"><Tag color={run.is_settled ? 'success' : 'warning'}>{run.is_settled ? '已结算' : '待结算'}</Tag></Descriptions.Item>
-              <Descriptions.Item label="实际良品 / 不良">{run.is_settled ? `${numberText(run.actual_good_quantity, 0)} / ${numberText(run.actual_defective_quantity, 0)}` : '待完工结算'}</Descriptions.Item>
-              <Descriptions.Item label="结算利润">{run.is_settled ? <strong className={Number(run.profit) < 0 ? 'negative-value' : 'profit-value'}>¥{numberText(run.profit)}</strong> : '待结算'}</Descriptions.Item>
+              {canManageBusiness && <Descriptions.Item label="结算状态"><Tag color={run.is_settled ? 'success' : 'warning'}>{run.is_settled ? '已结算' : '待结算'}</Tag></Descriptions.Item>}
+              {canManageBusiness && <Descriptions.Item label="实际良品 / 不良">{run.is_settled ? `${numberText(run.actual_good_quantity, 0)} / ${numberText(run.actual_defective_quantity, 0)}` : '待完工结算'}</Descriptions.Item>}
+              {canManageBusiness && <Descriptions.Item label="结算利润">{run.is_settled ? <strong className={Number(run.profit) < 0 ? 'negative-value' : 'profit-value'}>¥{numberText(run.profit)}</strong> : '待结算'}</Descriptions.Item>}
             </Descriptions>
             <div className="run-progress-line"><span>订单进度</span><Progress percent={Math.round(progress)} size="small" status={progress >= 100 ? 'success' : 'active'} /></div>
           </div>
@@ -305,7 +306,7 @@ export function ProductionLogDrawer({ open, run, onClose, onRunChange, onEdit, o
                 showIcon
                 title={willInvalidateSettlement
                   ? '生产模数发生变化会自动撤销原结算；保存后需要重新完工结算。'
-                  : '这里只记录每个人每天完成的模数；每一模只能计入一名作业员，禁止多人重复登记同一模次。良品、不良、材料、人工和能耗在订单完工后统一结算。'}
+                  : '按作业员登记当天完成的模数。每一模只登记一次。'}
               />
               <Form form={form} layout="vertical" requiredMark="optional">
                 <Row gutter={12}>
@@ -329,10 +330,10 @@ export function ProductionLogDrawer({ open, run, onClose, onRunChange, onEdit, o
             </div>
           )}
 
-          {!canSettle && run.status !== 'PLANNED' && (
+          {canManageBusiness && !canSettle && run.status !== 'PLANNED' && (
             <Alert className="production-settlement-pending" type="info" showIcon title="订单完工后再统一登记良品、不良、材料、人工、能耗及其他成本，并由系统计算收入和利润。" />
           )}
-          {canSettle && !readOnly && <ProductionSettlement run={run} onRunChange={onRunChange} />}
+          {canManageBusiness && canSettle && <ProductionSettlement run={run} onRunChange={onRunChange} />}
         </>
       )}
     </Drawer>

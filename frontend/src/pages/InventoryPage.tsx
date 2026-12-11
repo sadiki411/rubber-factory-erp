@@ -39,7 +39,7 @@ const stockIn = (location: InventoryLocation) => location.allows_multiple_contai
 export function InventoryPage({ initialLocationCode, onLocationDetailClose }: { initialLocationCode?: string; onLocationDetailClose?: () => void } = {}) {
   const readOnly = useReadOnly()
   const { message, modal } = App.useApp()
-  const sourceReturn = safeBusinessReturn(new URLSearchParams(window.location.search).get('return_to'), '')
+  const sourceReturn = useBusinessReturn(new URLSearchParams(window.location.search).get('return_to'), '')
   const queryClient = useQueryClient()
   const [query, setQuery] = useState('')
   const [printOpen, setPrintOpen] = useState(false)
@@ -686,4 +686,4 @@ export function InventoryLocationPage() {
   const navigate = useNavigate()
   return <InventoryPage initialLocationCode={locationCode} onLocationDetailClose={() => navigate('/inventory', { replace: true })} />
 }
-import { safeBusinessReturn } from '../navigation'
+import { useBusinessReturn } from '../navigation'

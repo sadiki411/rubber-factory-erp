@@ -13,6 +13,8 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.dateparse import parse_date
 from drf_spectacular.types import OpenApiTypes
+from django.utils.decorators import method_decorator
+from django.views.decorators.cache import never_cache
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from openpyxl.utils.exceptions import InvalidFileException
 from rest_framework import mixins, serializers, status, viewsets
@@ -22,10 +24,12 @@ from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from erp.permissions import BusinessManagementRequired, CanManageBusiness, can_manage_business
 from molds.models import MoldAsset
 from quality.models import QualityEmployee
 
 from .imports import (
+    production_import_has_financial_data,
     commit_production_batch,
     create_production_template,
     create_production_error_report,
@@ -196,6 +200,7 @@ class ProductionEmployeeIdentityMatchViewSet(viewsets.ReadOnlyModelViewSet):
         return Response(self.get_serializer(match).data)
 
 
+@method_decorator(never_cache, name="dispatch")
 class ProductionRunViewSet(viewsets.ModelViewSet):
     serializer_class = ProductionRunSerializer
     pagination_class = ProductionPagination
@@ -590,7 +595,9 @@ class ProductionRunViewSet(viewsets.ModelViewSet):
         audits = ProductionRecordAudit.objects.filter(run=self.get_object()).select_related(
             "changed_by"
         )
-        return Response(ProductionRecordAuditSerializer(audits, many=True).data)
+        return Response(ProductionRecordAuditSerializer(
+            audits, many=True, context={"request": request}
+        ).data)
 
     @extend_schema(
         request=CompleteLedgerTaskSerializer,
@@ -862,7 +869,7 @@ class ProductionRunViewSet(viewsets.ModelViewSet):
         request=ProductionSettlementSerializer,
         responses=ProductionRunSerializer,
     )
-    @action(detail=True, methods=["get", "post"])
+    @action(detail=True, methods=["get", "post"], permission_classes=[CanManageBusiness])
     def settlement(self, request, pk=None):
         if request.method == "GET":
             run = self.get_object()
@@ -928,6 +935,7 @@ class ProductionRunViewSet(viewsets.ModelViewSet):
         )
 
 
+@method_decorator(never_cache, name="dispatch")
 class ProductionOrderProgressView(APIView):
     @extend_schema(
         parameters=[
@@ -1039,10 +1047,18 @@ class BoardRunSerializer(serializers.ModelSerializer):
             context=self.context,
         ).get_order_allocations(obj)
 
+    def get_fields(self):
+        fields = super().get_fields()
+        if not self.context.get("can_manage_business"):
+            fields.pop("good_quantity", None)
+        return fields
 
+
+@method_decorator(never_cache, name="dispatch")
 class ProductionBoardView(APIView):
     @extend_schema(responses=dict)
     def get(self, request):
+        board_context = {"can_manage_business": can_manage_business(request.user)}
         try:
             reminder_minutes = int(request.query_params.get("reminder_minutes", 30))
         except (TypeError, ValueError) as exc:
@@ -1117,7 +1133,9 @@ class ProductionBoardView(APIView):
                 station_data = ProductionStationSerializer(station).data
                 station_data.update(
                     {
-                        "run": BoardRunSerializer(run).data if run else None,
+                        "run": (
+                            BoardRunSerializer(run, context=board_context).data if run else None
+                        ),
                         "mounted_molds": ProductionMoldSerializer(
                             station_molds, many=True
                         ).data,
@@ -1165,6 +1183,7 @@ def _decimal_text(value):
     return format(_quantize(value), "f")
 
 
+@method_decorator(never_cache, name="dispatch")
 class ProductionSummaryView(APIView):
     @extend_schema(responses=dict)
     def get(self, request):
@@ -1244,19 +1263,6 @@ class ProductionSummaryView(APIView):
                 log_filter | overlap_filter | created_filter
             ).distinct()
 
-        settlement_queryset = ProductionRun.objects.filter(
-            settled_at__isnull=False
-        ).exclude(status=ProductionRun.Status.CANCELLED)
-        if group:
-            settlement_queryset = settlement_queryset.filter(station__group=group)
-        if period_start:
-            settlement_queryset = settlement_queryset.filter(
-                settled_at__gte=period_start
-            )
-        if period_end:
-            settlement_queryset = settlement_queryset.filter(settled_at__lt=period_end)
-        settled_runs = list(settlement_queryset)
-
         runs = list(queryset)
         status_counts = Counter(run.status for run in runs)
         run_count = len(runs)
@@ -1305,16 +1311,6 @@ class ProductionSummaryView(APIView):
                 efficiency_values.append(
                     earned_hours / run_actual_hours * Decimal("100")
                 )
-        good_quantity = sum(run.actual_good_quantity for run in settled_runs)
-        defective_quantity = sum(
-            run.actual_defective_quantity for run in settled_runs
-        )
-        material_kg = sum(
-            (run.total_material_kg for run in settled_runs), Decimal("0")
-        )
-        revenue = sum((run.revenue for run in settled_runs), Decimal("0"))
-        total_cost = sum((run.total_cost for run in settled_runs), Decimal("0"))
-        profit = revenue - total_cost
         avg_progress = (
             sum(progress_values, Decimal("0")) / len(progress_values)
             if progress_values
@@ -1325,43 +1321,64 @@ class ProductionSummaryView(APIView):
             if efficiency_values
             else Decimal("0")
         )
-        return Response(
-            {
-                "period": {
-                    "date_from": date_from or None,
-                    "date_to": date_to or None,
-                    "group": group or None,
-                },
-                "run_count": run_count,
-                "completed_run_count": status_counts.get(ProductionRun.Status.COMPLETED, 0),
-                "settled_run_count": len(settled_runs),
-                "unsettled_completed_run_count": sum(
-                    1
-                    for run in runs
-                    if run.status == ProductionRun.Status.COMPLETED
-                    and not run.is_settled
-                ),
-                "financial_basis": "settled_at",
-                "planned_quantity": sum(run.order_quantity for run in runs),
-                "produced_mold_count": produced_mold_count,
-                "production_record_count": sum(len(run.summary_logs) for run in runs),
-                "good_quantity": good_quantity,
-                "defective_quantity": defective_quantity,
-                "material_kg": _decimal_text(material_kg),
-                "actual_hours": _decimal_text(actual_hours),
-                "revenue": _decimal_text(revenue),
-                "total_cost": _decimal_text(total_cost),
-                "profit": _decimal_text(profit),
-                "average_progress_percent": _decimal_text(avg_progress),
-                "average_hourly_efficiency": _decimal_text(avg_efficiency),
-                "status_counts": {
-                    value: status_counts.get(value, 0) for value in ProductionRun.Status.values
-                },
-            }
-        )
+        payload = {
+            "period": {
+                "date_from": date_from or None,
+                "date_to": date_to or None,
+                "group": group or None,
+            },
+            "run_count": run_count,
+            "completed_run_count": status_counts.get(ProductionRun.Status.COMPLETED, 0),
+            "planned_quantity": sum(run.order_quantity for run in runs),
+            "produced_mold_count": produced_mold_count,
+            "production_record_count": sum(len(run.summary_logs) for run in runs),
+            "actual_hours": _decimal_text(actual_hours),
+            "average_progress_percent": _decimal_text(avg_progress),
+            "average_hourly_efficiency": _decimal_text(avg_efficiency),
+            "status_counts": {
+                value: status_counts.get(value, 0) for value in ProductionRun.Status.values
+            },
+        }
+        if can_manage_business(request.user):
+            payload.update(self.settlement_summary(runs, group, period_start, period_end))
+        return Response(payload)
+
+    @staticmethod
+    def settlement_summary(runs, group, period_start, period_end):
+        settlement_queryset = ProductionRun.objects.filter(
+            settled_at__isnull=False
+        ).exclude(status=ProductionRun.Status.CANCELLED)
+        if group:
+            settlement_queryset = settlement_queryset.filter(station__group=group)
+        if period_start:
+            settlement_queryset = settlement_queryset.filter(settled_at__gte=period_start)
+        if period_end:
+            settlement_queryset = settlement_queryset.filter(settled_at__lt=period_end)
+        settled_runs = list(settlement_queryset)
+        revenue = sum((run.revenue for run in settled_runs), Decimal("0"))
+        total_cost = sum((run.total_cost for run in settled_runs), Decimal("0"))
+        return {
+            "settled_run_count": len(settled_runs),
+            "unsettled_completed_run_count": sum(
+                1 for run in runs
+                if run.status == ProductionRun.Status.COMPLETED and not run.is_settled
+            ),
+            "financial_basis": "settled_at",
+            "good_quantity": sum(run.actual_good_quantity for run in settled_runs),
+            "defective_quantity": sum(run.actual_defective_quantity for run in settled_runs),
+            "material_kg": _decimal_text(
+                sum((run.total_material_kg for run in settled_runs), Decimal("0"))
+            ),
+            "revenue": _decimal_text(revenue),
+            "total_cost": _decimal_text(total_cost),
+            "profit": _decimal_text(revenue - total_cost),
+        }
 
 
+@method_decorator(never_cache, name="dispatch")
 class ProductionMonthlyPerformanceView(APIView):
+    permission_classes = [CanManageBusiness]
+
     @extend_schema(
         responses=dict,
         parameters=[
@@ -1484,6 +1501,7 @@ class ProductionImportTemplateView(APIView):
         return response
 
 
+@method_decorator(never_cache, name="dispatch")
 class ProductionImportPreviewView(APIView):
     @extend_schema(request={"multipart/form-data": dict}, responses=dict)
     def post(self, request):
@@ -1499,6 +1517,7 @@ class ProductionImportPreviewView(APIView):
         return Response(result)
 
 
+@method_decorator(never_cache, name="dispatch")
 class ProductionImportCommitView(APIView):
     @extend_schema(request=dict, responses=dict)
     def post(self, request):
@@ -1517,6 +1536,7 @@ class ProductionImportCommitView(APIView):
         return Response(result)
 
 
+@method_decorator(never_cache, name="dispatch")
 class ProductionImportErrorReportView(APIView):
     @extend_schema(
         responses={(200, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"): bytes}
@@ -1525,6 +1545,8 @@ class ProductionImportErrorReportView(APIView):
         batch = get_object_or_404(
             ProductionImportBatch, pk=token, created_by=request.user
         )
+        if production_import_has_financial_data(batch) and not can_manage_business(request.user):
+            raise BusinessManagementRequired()
         response = HttpResponse(
             create_production_error_report(batch),
             content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

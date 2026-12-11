@@ -19,7 +19,7 @@ from quality.models import (
 )
 from quality.services import delivered_quantities_by_order, order_delivery_totals
 
-from .helpers import QualityTestMixin, response_results
+from .helpers import QualityTestMixin, business_manager_client, response_results
 
 
 class ProcessCardTrackingApiTests(QualityTestMixin, TestCase):
@@ -86,10 +86,14 @@ class ProcessCardTrackingApiTests(QualityTestMixin, TestCase):
         self.assertIsNone(binding["allocation_error"])
         self.assertEqual({row["order_id"]: row["piece_quantity"] for row in binding["order_allocations"]}, {self.order.pk: 4211, target.pk: 3871})
 
+        manager_client = business_manager_client()
+
         def check(gross, returned, net):
             filters = {"date_from": day, "date_to": day}
             summary = self.client.get("/api/quality/summary/", filters).json()
-            dashboard = self.client.get("/api/analytics/dashboard/", filters).json()
+            dashboard_response = manager_client.get("/api/analytics/dashboard/", filters)
+            self.assertEqual(dashboard_response.status_code, 200, dashboard_response.content)
+            dashboard = dashboard_response.json()
             expected_net = {self.order.pk: 4211 if net else 0, target.pk: 3871 if net else 0}
             expected_gross = {self.order.pk: 4211 * gross, target.pk: 3871 * gross}
             expected_returns = {self.order.pk: 4211 * returned, target.pk: 3871 * returned}
@@ -109,7 +113,9 @@ class ProcessCardTrackingApiTests(QualityTestMixin, TestCase):
                     detail = self.client.get(f"/api/orders/orders/{order.pk}/").json()
                     self.assertEqual(detail["weighted_shipped_quantity"], expected_net[order.pk])
             employee = next(row for row in dashboard["quality_employee_performance"] if row["employee_id"] == self.inspector.pk)
-            work = self.client.get("/api/analytics/quality-employee-details/", dict(filters, quality_employee_id=self.inspector.pk)).json()
+            work_response = manager_client.get("/api/analytics/quality-employee-details/", dict(filters, quality_employee_id=self.inspector.pk))
+            self.assertEqual(work_response.status_code, 200, work_response.content)
+            work = work_response.json()
             self.assertEqual(employee["shipped_quantity"], 8082 * gross)
             self.assertEqual(sum(row["attributed_shipped_quantity"] for row in work["product_stats"]), employee["shipped_quantity"])
             self.assertEqual(sum(row["responsible_return_quantity"] for row in work["product_stats"]), employee["responsible_return_quantity"])

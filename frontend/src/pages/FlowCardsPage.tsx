@@ -15,7 +15,7 @@ import type { PreparationContext } from '../flowcards'
 import { FlowBakePanel } from '../components/FlowBakePanel'
 import { FlowEventSummary, FlowMeasurementSummary, flowTime, type CouponSample } from '../components/FlowMeasurementSummary'
 import { flowApi, flowLimitText, applicableFlowCriteria, flowRequestKey, finishFlowRequest, isInternalCardCode, DEFAULT_PAPER_LAYOUT, type PaperLayout, type Criterion, type FlowEvent, type FlowGroup, type PrintJob, type FlowTrace } from '../flowcards'
-import { safeBusinessReturn } from '../navigation'
+import { useBusinessReturn } from '../navigation'
 import './FlowCardsPage.css'
 import { CustomerInspectionGroups } from '../components/CustomerInspectionPanel'
 import { inspectionItemLabel } from '../inspectionItemLabel'
@@ -65,6 +65,7 @@ function printDialog(job: PrintJob | undefined, changed: (job: PrintJob) => void
 export function FlowCardsPage() {
   const [params] = useSearchParams()
   const navigate = useNavigate()
+  const sourceReturn = useBusinessReturn(params.get('return_to'), '/orders')
   const readOnly = useReadOnly()
   const { message } = App.useApp()
   const client = useQueryClient()
@@ -131,14 +132,14 @@ export function FlowCardsPage() {
     setPreview(undefined); message.info('已载入上方表单；修改后点击“保存修改到当前准备组”，不会另建组')
   }
   if (params.get('bulk') === '1') return <div className="page-container flow-cards-page">
-    <PageTitle title="多订单制卡 / 打印" description="可选多单试算并备卡，也可批量打印已生成的原卡。" extra={<Button onClick={()=>navigate(safeBusinessReturn(params.get('return_to'), '/orders'))}>返回订单管理</Button>} />
+    <PageTitle title="多订单制卡 / 打印" description="可选多单试算并备卡，也可批量打印已生成的原卡。" extra={<Button onClick={()=>navigate(sourceReturn)}>返回订单管理</Button>} />
     <FlowBatchPrintWorkspace key={params.toString()} specification={params.get('specification')||''} material={params.get('material')||''} readOnly={readOnly} initialPrepare={params.get('mode')==='prepare'}
       onPrepare={ids=>navigate('/flow-cards?'+new URLSearchParams({order_ids:ids.join(','),order_plan:'1',return_to:location.pathname+location.search}))} />
   </div>
   if (data?.preparation_enabled) return <div className="page-container flow-cards-page">
     <PageTitle title="订单备卡与工序流转卡" description="订单、生产任务共用同一准备；只补缺项，不重录标准。" extra={<Space wrap>
-      <Button href={'/flow-cards?'+new URLSearchParams({bulk:'1', specification:data.product.specification, material:data.product.material, return_to:safeBusinessReturn(params.get('return_to'),'/orders')})}>同规格材质批量打印</Button>
-      <Button onClick={() => navigate(safeBusinessReturn(params.get('return_to'), '/orders'))}>返回来源页面</Button>
+      <Button href={'/flow-cards?'+new URLSearchParams({bulk:'1', specification:data.product.specification, material:data.product.material, return_to:sourceReturn})}>同规格材质批量打印</Button>
+      <Button onClick={() => navigate(sourceReturn)}>返回来源页面</Button>
     </Space>} />
     <FlowPreparationWorkspace key={scope.toString()} data={data as PreparationContext} refresh={() => { void context.refetch() }} lookup={<CardLookup />} settings={<FlowTemplatePanel />} beginPrint={openFlowPrintWindow}
       openPrint={async (id, cardId, groupId) => { const row=await withFlowPrintWindow(()=>flowApi.printJob(id),cardId,groupId);setJobCardId(cardId);setJobGroupId(groupId);setJob(row) }}
@@ -146,7 +147,7 @@ export function FlowCardsPage() {
       print={async (ids, secondInspection, paperLayout) => { const body={card_ids:ids,resume_active:true,second_inspection:secondInspection,paper_layout:paperLayout};const slot=`print:${ids.join(',')}:${secondInspection}`;const result=await flowApi.print({...body,request_key:flowRequestKey(slot,body)});setJobCardId(undefined);setJobGroupId(undefined);setJob(result);finishFlowRequest(slot);if(result.status==='CLOSED'){message.info('已找回原打印结果。请按原卡当前状态选择首次打印或补打。');return result}const prepared=result.file_prepared?result:await flowApi.preparePrint(result.id);setJob(prepared);if((prepared.paper_layout??'SINGLE')!==paperLayout) message.info('已恢复原打印任务，沿用该任务纸张格式。');return prepared }} />
   </div>
   return <div className="page-container flow-cards-page">
-    <PageTitle title="工序流转卡" description="一包产品的记录与身份；不另记产量、库存和交付。" extra={<Space wrap><Button href="/flow-cards?bulk=1">批量打印工序卡</Button><Button onClick={() => navigate(safeBusinessReturn(params.get('return_to'), '/orders'))}>返回来源页面</Button></Space>} />
+    <PageTitle title="工序流转卡" description="一包产品的记录与身份；不另记产量、库存和交付。" extra={<Space wrap><Button href="/flow-cards?bulk=1">批量打印工序卡</Button><Button onClick={() => navigate(sourceReturn)}>返回来源页面</Button></Space>} />
     <CardLookup />
     <FlowTemplatePanel standardId={selectedStandard} />
     {!scope.size ? <Alert type="info" title="扫描内部卡查看记录；制卡请从订单项次或生产任务进入" /> : context.isError ? <Alert type="error" title="来源读取失败，不猜配产品" description={context.error.message} action={<Button onClick={() => void context.refetch()}>重试</Button>} /> : !data ? <Skeleton active /> : <>
@@ -252,6 +253,7 @@ export function FlowCardDetailPage() {
   const { id = '' } = useParams()
   const [params] = useSearchParams()
   const navigate = useNavigate()
+  const sourceReturn = useBusinessReturn(params.get('return_to'), '/production')
   const readOnly = useReadOnly()
   const { message } = App.useApp()
   const [form] = Form.useForm()
@@ -320,7 +322,7 @@ export function FlowCardDetailPage() {
     document.querySelector('[aria-label="实测与复核状态"]')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   })
   return <div className="page-container flow-cards-page">
-    <PageTitle title="工序卡详情" description="实物来源、工序事实与客户交付分别查看。" extra={<Space wrap><Button onClick={() => navigate(safeBusinessReturn(params.get('return_to'), '/production'))}>返回来源</Button><Button onClick={() => void card.refetch()}>刷新</Button></Space>} />
+    <PageTitle title="工序卡详情" description="实物来源、工序事实与客户交付分别查看。" extra={<Space wrap><Button onClick={() => navigate(sourceReturn)}>返回来源</Button><Button onClick={() => void card.refetch()}>刷新</Button></Space>} />
     {card.isError ? <Alert type="error" title="内部卡读取失败，不视为不存在的客户卡" description={card.error.message} /> : !data ? <Skeleton active /> : <>
       <Card title={data.card_no} extra={<Button disabled={disabled} onClick={() => { form.resetFields(); form.setFieldsValue({ kind: 'WHOLE_MOLD', status: 'PARTIAL', state: 'UNKNOWN' }); setRecordOpen(true) }}>登记 / 续记 / 复测</Button>}>
         {data.status==='VOID'?<Alert type="warning" title="本卡已作废，只供追溯" />:

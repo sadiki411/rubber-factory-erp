@@ -17,7 +17,7 @@ import { Alert, Avatar, Button, Drawer, Dropdown, Grid, Layout, Menu, Space, Tag
 import { useMemo, useState } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router-dom'
 import type { User } from '../types'
-import { ReadOnlyContext } from '../access'
+import { BusinessAccessContext, canManageBusiness, ReadOnlyContext } from '../access'
 
 const { Header, Sider, Content } = Layout
 
@@ -48,6 +48,7 @@ export function AppShell({ user, onLogout }: Props) {
   const screens = Grid.useBreakpoint()
   const desktop = !!screens.lg
   const [drawerOpen, setDrawerOpen] = useState(false)
+  const canViewAnalytics = canManageBusiness(user)
   const selectedKey = useMemo(() => {
     if (location.pathname.startsWith('/order-overview/')) return '/orders'
     const item = [...menuItems].reverse().find((entry) => entry.key === '/' ? location.pathname === '/' : location.pathname.startsWith(entry.key))
@@ -63,7 +64,7 @@ export function AppShell({ user, onLogout }: Props) {
         { type: 'group', label: '订单与生产', children: menuItems.filter((item) => ['/orders', '/production'].includes(item.key)) },
         { type: 'group', label: '品检与出货', children: menuItems.filter((item) => item.key === '/quality') },
         { type: 'group', label: '库存与模具', children: menuItems.filter((item) => ['/inventory', '/molds', '/racks'].includes(item.key)) },
-        { type: 'group', label: '资料与分析', children: menuItems.filter((item) => ['/product-specifications', '/analytics'].includes(item.key)) },
+        { type: 'group', label: canViewAnalytics ? '资料与分析' : '资料', children: menuItems.filter((item) => item.key === '/product-specifications' || (canViewAnalytics && item.key === '/analytics')) },
         { type: 'group', label: '设置', children: menuItems.filter((item) => ['/rack-config', '/imports'].includes(item.key)) },
       ]}
       onClick={({ key }) => {
@@ -121,8 +122,8 @@ export function AppShell({ user, onLogout }: Props) {
           </Dropdown>
         </Header>
         <Content className="app-content">
-          {user?.read_only && <Alert banner showIcon type="info" message="当前为GPT只读测试账号：可以查看全部业务数据，不能新增、修改或删除。" />}
-          <Outlet />
+          {user?.read_only && <Alert banner showIcon type="info" message="当前为只读测试账号，可查看获准的业务资料。" />}
+          <BusinessAccessContext value={canViewAnalytics}><Outlet /></BusinessAccessContext>
         </Content>
       </Layout>
     </Layout></ReadOnlyContext>

@@ -5,6 +5,7 @@ export interface User {
   username: string
   display_name?: string
   read_only?: boolean
+  can_manage_business?: boolean
 }
 
 export type InventoryQualityStatus = 'WAITING' | 'PASSED' | 'FAILED' | 'HOLD'
@@ -973,7 +974,7 @@ export interface ProductionBoardRun {
   order_quantity: number
   planned_mold_count: number
   produced_mold_count: number
-  good_quantity: number
+  good_quantity?: number
   progress_percent: number | string
   remaining_mold_count: number
   operator?: string
@@ -1003,13 +1004,13 @@ export interface ProductionSummary {
   completed_run_count: number
   planned_quantity: number
   produced_mold_count: number
-  good_quantity: number
-  defective_quantity: number
-  material_kg: number | string
+  good_quantity?: number
+  defective_quantity?: number
+  material_kg?: number | string
   actual_hours?: number | string
-  revenue: number | string
-  total_cost: number | string
-  profit: number | string
+  revenue?: number | string
+  total_cost?: number | string
+  profit?: number | string
   average_progress_percent?: number | string
   average_hourly_efficiency?: number | string
   status_counts?: Record<ProductionRunStatus, number>
@@ -1852,7 +1853,7 @@ export interface QualitySummary {
   shipment_attribution: AnalyticsShipmentAttribution
   daily_trend: QualityDailyTrend[]
   order_stats: QualityOrderStatistics[]
-  employee_stats: QualityEmployeeStatistics[]
+  employee_stats?: QualityEmployeeStatistics[]
 }
 
 export type AnalyticsSource = 'AUTOMATIC' | 'MANUAL' | 'COMBINED'

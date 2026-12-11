@@ -1,9 +1,11 @@
 from datetime import timedelta
 from decimal import Decimal
 
+from django.contrib.auth.models import Group
 from django.test import TestCase
 from django.utils import timezone
 
+from erp.permissions import BUSINESS_MANAGER_GROUP_NAME, READ_ONLY_GROUP_NAME
 from quality.models import (
     QualityEmployee,
     QualityReturnAllocation,
@@ -14,10 +16,36 @@ from quality.models import (
     QualityShipmentOrderAllocation,
 )
 
-from .helpers import QualityTestMixin
+from .helpers import QualityTestMixin, business_manager_client
 
 
 class QualitySummaryApiTests(QualityTestMixin, TestCase):
+    def test_named_statistics_require_business_permission(self):
+        self.create_shipment()
+        endpoint = "/api/quality/summary/"
+        manager_response = business_manager_client().get(endpoint)
+        self.assertEqual(manager_response.status_code, 200, manager_response.content)
+        self.assertIn("no-store", manager_response["Cache-Control"])
+        manager_summary = manager_response.json()
+        statistics = manager_summary.pop("employee_stats")
+        self.assertEqual(len(statistics), 1)
+        self.assertEqual(statistics[0]["employee_id"], self.inspector.pk)
+        self.assertEqual(statistics[0]["shipped_quantity"], 80)
+
+        employee_response = self.client.get(endpoint)
+        self.assertEqual(employee_response.status_code, 200, employee_response.content)
+        self.assertEqual(employee_response.json(), manager_summary)
+
+        self.user.groups.add(Group.objects.create(name=READ_ONLY_GROUP_NAME))
+        reviewer_response = self.client.get(endpoint)
+        self.assertEqual(reviewer_response.status_code, 200, reviewer_response.content)
+        self.assertEqual(reviewer_response.json(), manager_summary)
+
+        self.user.groups.add(Group.objects.get(name=BUSINESS_MANAGER_GROUP_NAME))
+        overlapping_response = self.client.get(endpoint)
+        self.assertEqual(overlapping_response.status_code, 200, overlapping_response.content)
+        self.assertEqual(overlapping_response.json(), manager_summary)
+
     def test_daily_event_counts_distinguish_missing_from_recorded_zero(self):
         today = timezone.localdate()
         shipment = self.create_shipment()
@@ -81,7 +109,7 @@ class QualitySummaryApiTests(QualityTestMixin, TestCase):
             shipped_quantity=1000,
         )
 
-        response = self.client.get(
+        response = business_manager_client().get(
             "/api/quality/summary/",
             {"date_from": first_day.isoformat(), "date_to": today.isoformat()},
         )
@@ -243,7 +271,7 @@ class QualitySummaryApiTests(QualityTestMixin, TestCase):
             status=QualityShipmentBatch.Status.VOID
         )
 
-        response = self.client.get(
+        response = business_manager_client().get(
             "/api/quality/summary/",
             {"date_from": today.isoformat(), "date_to": today.isoformat()},
         )
@@ -409,7 +437,7 @@ class QualitySummaryApiTests(QualityTestMixin, TestCase):
             created_by=self.user,
         )
 
-        response = self.client.get(
+        response = business_manager_client().get(
             "/api/quality/summary/",
             {"date_from": today.isoformat(), "date_to": today.isoformat()},
         )

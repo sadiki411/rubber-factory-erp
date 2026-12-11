@@ -11,6 +11,7 @@ from django.db.models.deletion import ProtectedError
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils.decorators import method_decorator
+from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
 from drf_spectacular.utils import extend_schema
 from openpyxl import Workbook
@@ -25,7 +26,7 @@ from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView, exception_handler as drf_exception_handler
 
-from erp.permissions import is_read_only_user
+from erp.permissions import can_manage_business, is_read_only_user
 from erp.pagination import PublicLocationHistoryPagination
 
 from .imports import commit_batch, create_standard_template, preview_workbook
@@ -108,10 +109,12 @@ def _user_payload(user):
         "username": user.get_username(),
         "display_name": user.get_full_name() or user.get_username(),
         "read_only": is_read_only_user(user),
+        "can_manage_business": can_manage_business(user),
     }
 
 
 @method_decorator(ensure_csrf_cookie, name="dispatch")
+@method_decorator(never_cache, name="dispatch")
 class SessionView(APIView):
     authentication_classes = [SessionAuthentication]
     permission_classes = [AllowAny]
@@ -124,6 +127,7 @@ class SessionView(APIView):
 
 
 @method_decorator(csrf_protect, name="dispatch")
+@method_decorator(never_cache, name="dispatch")
 class LoginView(APIView):
     authentication_classes = []
     permission_classes = [AllowAny]

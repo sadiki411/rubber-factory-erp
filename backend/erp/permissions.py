@@ -1,7 +1,10 @@
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import BasePermission, SAFE_METHODS
 
 
 READ_ONLY_GROUP_NAME = "GPT只读测试"
+BUSINESS_MANAGER_GROUP_NAME = "ERP经营与绩效管理"
+READ_ONLY_WRITE_MESSAGE = "此账号为只读测试账号，只能查看数据，不能新增、修改或删除。"
 
 
 def is_read_only_user(user) -> bool:
@@ -14,10 +17,39 @@ def is_read_only_user(user) -> bool:
     )
 
 
+def can_manage_business(user) -> bool:
+    return bool(
+        user
+        and user.is_authenticated
+        and user.is_active
+        and not is_read_only_user(user)
+        and (user.is_superuser or user.groups.filter(name=BUSINESS_MANAGER_GROUP_NAME).exists())
+    )
+
+
+class BusinessManagementRequired(PermissionDenied):
+    def __init__(self, detail="需要经营与绩效管理权限。"):
+        super().__init__({
+            "detail": detail,
+            "code": "business_management_required",
+        })
+
+
+class CanManageBusiness(BasePermission):
+    def has_permission(self, request, view):
+        if not request.user.is_authenticated:
+            return False
+        if request.method not in SAFE_METHODS and is_read_only_user(request.user):
+            raise BusinessManagementRequired(READ_ONLY_WRITE_MESSAGE)
+        if not can_manage_business(request.user):
+            raise BusinessManagementRequired()
+        return True
+
+
 class IsAuthenticatedWithReadOnlyGuard(BasePermission):
     """Allow normal authenticated users to write, but keep test accounts read-only."""
 
-    message = "此账号为只读测试账号，只能查看数据，不能新增、修改或删除。"
+    message = READ_ONLY_WRITE_MESSAGE
 
     def has_permission(self, request, view):
         user = request.user
