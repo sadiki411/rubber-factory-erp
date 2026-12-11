@@ -5,6 +5,7 @@ from copy import deepcopy
 from django.contrib.auth.models import Group, Permission
 from django.db import IntegrityError, transaction
 from django.test import TestCase, TransactionTestCase, override_settings
+from inventory.models import InventoryBatch, InventoryTransaction
 from quality.tests.helpers import QualityTestMixin
 from orders.models import ProductSpecification
 from production.models import ProductionRun, ProductionRunOrder, ProductionDailyLog
@@ -175,6 +176,71 @@ class PreparationTests(QualityTestMixin, TestCase):
             with self.assertRaises(s.ValidationError):
                 p.build_plan(self.body(order_ids=ids, order_plan=True, planned_molds=10))
         self.assertFalse(CardGroup.objects.exists())
+
+    def test_direct_single_order_estimate_and_manual_tail_preserve_business_records(self):
+        self.order.order_quantity = 3208
+        self.order.save(update_fields=["order_quantity"])
+        order_before = QualityOrder.objects.filter(pk=self.order.pk).values().get()
+        business_models = (ProductionRun, ProductionDailyLog, InventoryBatch,
+                           InventoryTransaction, QualityShipmentBatch)
+        counts_before = [model.objects.count() for model in business_models]
+
+        context = self.client.get("/api/flow-cards/context/", {"order_id": self.order.pk, "order_plan": 1})
+        self.assertEqual(context.status_code, 200, context.content)
+        self.assertEqual(context.data["batch_order_quantity"], 3208)
+        body = self.body(order_plan=True, batch_effective_cavities=16, batch_defect_rate="5.01")
+        preview = self.client.post("/api/flow-cards/groups/preview/", body, format="json")
+        self.assertEqual(preview.status_code, 200, preview.data)
+        self.assertEqual(preview.data["planned_molds"], 211)
+        self.assertEqual(preview.data["card_molds"], [100, 100, 11])
+        self.assertFalse(CardGroup.objects.exists())
+
+        self.standard()
+        draft = p.save_draft(body, self.user)
+        with self.assertRaises(s.ValidationError):
+            s.generate_group(draft, self.user)
+        confirmed = p.save_draft({
+            **body, "request_key": uuid.uuid4().hex, "group_id": str(draft.pk),
+            "expected_revision": draft.revision, "planned_molds": 215, "card_molds": [100, 100, 15],
+        }, self.user)
+        s.generate_group(confirmed, self.user)
+        self.assertEqual(confirmed.snapshot["effective_cavities"], 16)
+        self.assertEqual(confirmed.snapshot["batch_estimate"]["suggested_molds"], 211)
+        self.assertEqual(list(confirmed.cards.order_by("sequence").values_list("planned_molds", flat=True)),
+                         [100, 100, 15])
+        self.assertEqual(QualityOrder.objects.filter(pk=self.order.pk).values().get(), order_before)
+        self.assertEqual([model.objects.count() for model in business_models], counts_before)
+
+    def test_order_estimate_limits_and_production_segment_boundary(self):
+        self.order.order_quantity = 10_000_000
+        self.order.save(update_fields=["order_quantity"])
+        body = self.body(order_plan=True, batch_effective_cavities=1, batch_defect_rate="0",
+                         molds_per_card=100_000)
+        plan = p.build_plan(body)
+        self.assertEqual(plan["planned"], 10_000_000)
+        self.assertEqual(len(plan["snapshot"]["card_molds"]), 100)
+        scenarios = (
+            ({"batch_defect_rate": "0.01"}, "planned_molds"),
+            ({"molds_per_card": 100_001}, "molds_per_card"),
+            ({"molds_per_card": 19_999}, "planned_molds"),
+            ({"batch_defect_rate": "0.001"}, "batch_defect_rate"),
+            ({"batch_defect_rate": "100.01"}, "batch_defect_rate"),
+            ({"batch_effective_cavities": 100_001}, "batch_effective_cavities"),
+            ({"batch_effective_cavities": None}, "batch_effective_cavities"),
+            ({"batch_defect_rate": None}, "batch_defect_rate"),
+        )
+        for change, field in scenarios:
+            with self.subTest(change=change), self.assertRaises(s.ValidationError) as error:
+                p.build_plan({**body, **change})
+            self.assertIn(field, error.exception.detail)
+        self.assertFalse(CardGroup.objects.exists())
+
+        run = self.create_run()
+        context = p.context({"run_id": run.pk}, self.user)
+        self.assertIsNone(context["batch_order_quantity"])
+        run_plan = p.build_plan(self.body(run, batch_effective_cavities=1, batch_defect_rate="0"))
+        self.assertEqual(run_plan["planned"], run.planned_mold_count)
+        self.assertNotIn("batch_estimate", run_plan["snapshot"])
 
     def test_same_standard_content_does_not_create_version_criterion_or_audit(self):
         from .models import StandardRevision, TraceAudit

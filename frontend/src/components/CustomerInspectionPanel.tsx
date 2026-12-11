@@ -32,7 +32,10 @@ export function CustomerInspectionSelectionView({selection}: {selection: Custome
   </>
 }
 
-export function OrderCustomerInspectionPanel({ orderId, compact = false, onAdopt }: { orderId: number; compact?: boolean; onAdopt?: (value:CustomerInspection) => void }) {
+export function OrderCustomerInspectionPanel({ orderId, compact = false, onAdopt, adoptLabel = '带入本单制卡标准', allowAdopt = true, adoptionKey }: {
+  orderId: number; compact?: boolean; onAdopt?: (value: CustomerInspection) => void
+  adoptLabel?: string; allowAdopt?: boolean; adoptionKey?: string
+}) {
   const client = useQueryClient()
   const { message } = App.useApp()
   const [selected, setSelected] = useState<number>()
@@ -69,8 +72,9 @@ export function OrderCustomerInspectionPanel({ orderId, compact = false, onAdopt
       {key: 'cut', label: '原表料长 / 切料重', children: `${data.reference.material_length || '未提供'} / ${data.reference.cut_weight || '未提供'}`},
     ]} /></details>}
     {data.groups.length ? <>{data.selection&&<CustomerInspectionSelectionView selection={data.selection} />}<CustomerInspectionGroups groups={data.groups} /></> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="本单没有原始检验表，不按产品猜客户" />}
-    {data.can_review && data.adoption_key && ['CONFIRMED','INHERITED'].includes(data.status) && <Space wrap style={{marginTop:8}}>
-      <Button type="primary" {...(onAdopt ? {onClick:()=>onAdopt(data)} : {href:`/flow-cards?order_id=${orderId}&order_plan=1&adopt_standard=1`})}>带入本单制卡标准</Button>
+    {allowAdopt && data.can_review && data.adoption_key && (!adoptionKey || adoptionKey === data.adoption_key)
+      && ['CONFIRMED','INHERITED'].includes(data.status) && <Space wrap style={{marginTop:8}}>
+      <Button type="primary" {...(onAdopt ? {onClick:()=>onAdopt(data)} : {href:`/flow-cards?order_id=${orderId}&order_plan=1&adopt_standard=1`})}>{adoptLabel}</Button>
       <Typography.Text type="secondary">成型按 2001，成品检验按 6001；需二烤时，烤后硬度按 6001。不跨类别补值。</Typography.Text>
     </Space>}
     {data.can_review && data.status === 'PENDING' && data.digest && (confirming ?

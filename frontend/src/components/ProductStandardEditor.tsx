@@ -16,6 +16,7 @@ const STANDARD_TABS = [{key:'quality',label:'硬度与尺寸'}, {key:'process',l
 const emptyCriterion = (name:string, stage:string) => ({name,stage,lower:'',upper:'',unit:'',method:'',limit_mode:'RANGE',requirement_state:'NOT_PROVIDED',follow_package:true,critical:true,upper_inclusive:true,lower_inclusive:true})
 
 export function ProductStandardEditor({data,open,close,changed,initialTab='quality',adopt,onActivated}: {data:PreparationContext;open:boolean;close:()=>void;changed:()=>void;initialTab?:string;adopt?:CustomerInspection;onActivated?:(row:PreparationStandard)=>void}) {
+  const adoptionScope = !data.run_id && data.order_ids.length > 1 ? '本批' : '本单'
   const bases = adopt ? data.standards.filter(s=>(!s.customer_key||s.customer_key===adopt.customer_code)&&
     (!s.applicable_order_id||s.applicable_order_id===adopt.order_id)&&
     (!s.snapshot.applicability?.customer_product_no||s.snapshot.applicability.customer_product_no===adopt.project_no)) : data.standards
@@ -107,7 +108,7 @@ export function ProductStandardEditor({data,open,close,changed,initialTab='quali
       const slot=`product-standard:${data.product.id}`
       const result = saved && saved.snapshot?.route?.confirmed===route.confirmed ? saved : await flowApi.saveStandard({...body,request_key:flowRequestKey(slot,body)})
       setSaved(result);finishFlowRequest(slot);changed()
-      if(activate) {const active=result.status==='ACTIVE'?result:await flowApi.activateStandard(result.id);onActivated?.(active);changed();message.success(result.status==='ACTIVE'?`内容相同，沿用 v${result.version}`:values.applicable_order_id?'已保存并用于本单制卡，旧卡不变':'已保存到本产品并生效，旧卡不变');close()}
+      if(activate) {const active=result.status==='ACTIVE'?result:await flowApi.activateStandard(result.id);onActivated?.(active);changed();message.success(result.status==='ACTIVE'?`内容相同，沿用 v${result.version}`:values.applicable_order_id?`已保存并用于${adopt ? adoptionScope : '本单'}制卡，旧卡不变`:'已保存到本产品并生效，旧卡不变');close()}
       else message.success(result.status==='ACTIVE'?`内容相同，沿用 v${result.version}`:'已保存到本产品的标准草稿，尚未生效')
     } catch(e) {if(typeof e==='object'&&e&&'errorFields' in e){setError('请补全标出的必填项，包括来源依据。');setTab('source')}else setError((e as Error).message||'保存失败，请重试；不会把读取失败当作保存成功。')}
     finally {setBusy(false)}
@@ -136,7 +137,7 @@ export function ProductStandardEditor({data,open,close,changed,initialTab='quali
       markChanged();setTab('quality');message.info('已带入。相同项目补到原行，检查上下限后保存即可。')
     } catch(e) {setError((e as Error).message)}
   }
-  return <Modal open={open} onCancel={close} title={`${data.product.specification} / ${data.product.material} · 产品标准`} width={920} className="product-standard-editor" footer={<Space wrap><Button onClick={close}>关闭</Button><Button disabled={!write||addingAppearance||tab==='import'} loading={busy} onClick={()=>void save(false)}>保存草稿</Button><Button type="primary" disabled={!write||addingAppearance||tab==='import'} loading={busy} onClick={()=>void save(true)}>{adopt?'保存并用于本单制卡':'保存并生效'}</Button></Space>}>
+  return <Modal open={open} onCancel={close} title={`${data.product.specification} / ${data.product.material} · 产品标准`} width={920} className="product-standard-editor" footer={<Space wrap><Button onClick={close}>关闭</Button><Button disabled={!write||addingAppearance||tab==='import'} loading={busy} onClick={()=>void save(false)}>保存草稿</Button><Button type="primary" disabled={!write||addingAppearance||tab==='import'} loading={busy} onClick={()=>void save(true)}>{adopt?`保存并用于${adoptionScope}制卡`:'保存并生效'}</Button></Space>}>
     {!adopt&&<Alert type="info" showIcon title="这里填写标准，不是本批实测值" />}
     {!write&&<Alert type="warning" title="当前只读，不能修改产品标准" />}
     {error&&<Alert type="error" title="未完成保存，请核对" description={error} />}

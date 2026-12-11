@@ -9,8 +9,12 @@ import { FlowPrintResults } from './FlowPrintResults'
 type Filters = { specification:string; material:string; q?:string }
 const EMPTY: Filters = { specification:'', material:'' }
 
+function selectableOrder(order: FlowPrintOrder, preparing: boolean) {
+  return preparing ? order.order_status === 'OPEN' : order.has_cards
+}
+
 export function FlowBatchPrintWorkspace({ specification, material, readOnly, initialPrepare, onPrepare }: { specification:string; material:string; readOnly:boolean; initialPrepare?:boolean; onPrepare?:(ids:number[])=>void }) {
-  const [preparing, setPreparing] = useState(Boolean(initialPrepare && onPrepare))
+  const [prepareMode, setPrepareMode] = useState(Boolean(initialPrepare))
   const [filters, setFilters] = useState<Filters>(specification && material ? {specification, material} : EMPTY)
   const [page, setPage] = useState(1)
   const [orders, setOrders] = useState<FlowPrintOrder[]>([])
@@ -26,11 +30,21 @@ export function FlowBatchPrintWorkspace({ specification, material, readOnly, ini
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const submitting = useRef(false)
+  const preparing = Boolean(prepareMode && onPrepare && !readOnly)
+  const modeLocked = readOnly || busy || Boolean(job)
   const scope: FlowPrintOrderScope = { specification:filters.specification, material:filters.material, order_ids:orders.map(o=>o.id).sort((a,b)=>a-b) }
   const options = useQuery({queryKey:['flow-print-orders',filters,page], enabled:Boolean(filters.specification && filters.material),
     queryFn:({signal})=>flowApi.printOrderOptions(new URLSearchParams({...filters,page:String(page)}),signal)})
   const reset = () => { setPlan(undefined); setPacket(0); setIds([]); setUsed([]); setError('') }
-  const selectable = (row: FlowPrintOrder) => preparing ? row.order_status === 'OPEN' : row.has_cards
+  const switchMode = (nextPreparing: boolean) => {
+    if (modeLocked || submitting.current || nextPreparing === preparing) return
+    const currentPage = new Map(options.data?.results.map(order => [order.id, order]))
+    setOrders(selected => selected.map(order => currentPage.get(order.id) ?? order)
+      .filter(order => selectableOrder(order, nextPreparing)))
+    setPrepareMode(nextPreparing)
+    reset()
+  }
+  const selectable = (row: FlowPrintOrder) => selectableOrder(row, preparing)
   const act = async (work:()=>Promise<void>) => {
     if(submitting.current) return
     submitting.current=true;setError('');setBusy(true)
@@ -55,10 +69,11 @@ export function FlowBatchPrintWorkspace({ specification, material, readOnly, ini
     setIds([])
   })
   return <Space orientation="vertical" size="middle" style={{width:'100%'}}>
-    {onPrepare&&<Radio.Group value={preparing?'prepare':'print'} disabled={busy||Boolean(job)} onChange={e=>{setPreparing(e.target.value==='prepare');setOrders([]);reset()}}
+    {onPrepare&&!readOnly&&<Radio.Group value={preparing?'prepare':'print'} disabled={modeLocked} onChange={e=>switchMode(e.target.value==='prepare')}
       options={[{value:'prepare',label:'多单制卡 / 试算'},{value:'print',label:'批量打印已有卡'}]} />}
     {preparing?<Alert type="info" title="选同产品、同客户的待交订单，试算本次模数" description="没有制卡标准也能试算和保存准备；正式发号仍需适用的生效标准。已有旧卡的不改、不重复发号。" />:
-      <Alert type="info" title="只打已经生成的原卡，不合并制卡" description="各订单的卡号、二维码、批序和标准保持原样。同一卡关联多个订单只选一次；默认不补打已经确认出纸的卡。" />}
+      <Alert type="info" title="批量打印已生成的原卡" description="同一卡跨订单只列一次。已确认出纸的卡需明确选补打。未发卡的项次可先去制卡。"
+        action={onPrepare&&!readOnly&&<Button disabled={modeLocked} onClick={()=>switchMode(true)}>去多单制卡 / 试算</Button>} />}
     <Card size="small" title="1. 按规格和材质找订单">
       <Form<Filters> layout="vertical" initialValues={{specification,material,q:''}} disabled={busy} onFinish={(values)=>{
         const next={specification:values.specification.trim(),material:values.material.trim(),q:values.q?.trim()||''}
@@ -90,13 +105,14 @@ export function FlowBatchPrintWorkspace({ specification, material, readOnly, ini
             if(e.target.checked && orders.length>=200){setError('每次最多选择 200 个订单项次，请分次处理。');return}
             setOrders(prev=>e.target.checked?[...prev,o]:prev.filter(v=>v.id!==o.id));reset()
           }}>{o.order_no} / {o.item_no||'—'} · {o.customer||'客户未登记'} · {o.due_date||'交期未登记'}</Checkbox>
-          <Tag>{o.status}</Tag>{preparing?<Typography.Text type="secondary">{o.order_quantity?.toLocaleString()} 件{o.has_cards?' · 已有原卡':''}</Typography.Text>:!o.has_cards&&<Button type="link" href={`/flow-cards?order_id=${o.id}&order_plan=1&return_to=${encodeURIComponent(location.pathname+location.search)}`}>没有可用原卡 · 去制卡</Button>}
+          <Tag>{o.status}</Tag>{preparing?<Typography.Text type="secondary">{o.order_quantity?.toLocaleString()} 件{o.has_cards?' · 已有原卡':''}</Typography.Text>:
+            !o.has_cards&&!readOnly&&<Button type="link" disabled={modeLocked} href={`/flow-cards?order_id=${o.id}&order_plan=1&return_to=${encodeURIComponent(location.pathname+location.search)}`}>没有可用原卡 · 单项次制卡</Button>}
         </div>)}
         <Pagination current={page} pageSize={20} total={options.data.count} showSizeChanger={false} onChange={setPage} hideOnSinglePage />
       </Space>}
     </Card>
     {preparing?<Card size="small" title="2. 核对订单、试算与制卡"><Space wrap>
-      <Button type="primary" disabled={!orders.length} onClick={()=>onPrepare?.(scope.order_ids)}>带入所选订单</Button>
+      <Button type="primary" disabled={modeLocked || !orders.length} onClick={()=>onPrepare?.(scope.order_ids)}>带入所选订单</Button>
       <Typography.Text>订购件数合计 {orders.reduce((sum,o)=>sum+(o.order_quantity??0),0).toLocaleString()} 件</Typography.Text>
     </Space></Card>:<Card size="small" title="2. 核对纸型与本次卡片">
       <Space wrap>

@@ -46,6 +46,9 @@ export type PreparationContext = Omit<FlowContext, 'standards' | 'criteria' | 'e
   original_reference_reviews?: Record<string,PreparationGuidance[]>
   order_plan?: boolean
   batch_order_quantity?: number | null
+  batch_inspection_order_id?: number | null
+  batch_inspection_adoption_key?: string | null
+  batch_preparation_block?: string | null
   preparation_enabled: true; can_maintain_standard: boolean; standards: PreparationStandard[]; criteria: PreparationSource[]; existing_groups: PreparationGroup[]
   runs: Array<{id: number; segment_no: number; status: string; status_display: string; station_id: number | null; mold_id: number | null; planned_molds: number; historical: boolean}>
   available_ranges: number[][]; occupied_ranges: Array<{id: string; range_start: number; range_end: number; status: string}>; preferred_group: PreparationGroup | null
@@ -56,8 +59,29 @@ export type PreparationContext = Omit<FlowContext, 'standards' | 'criteria' | 'e
 }
 export type PreparationGuidance = {key:string;label:string;value:string;state:string;instruction?:string;warning?:string;raw_reference?:string;owner:string}
 export type PlanPreview = {count:number;tail_molds:number|null;planned_molds:number|null;card_molds?:number[];snapshot?:{plan_basis?:string;batch_estimate?:FlowSnapshot['batch_estimate']}}
+export const MAX_PLANNED_MOLDS = 10_000_000
+export const MAX_MOLDS_PER_CARD = 100_000
+export const MAX_CARDS_PER_PLAN = 500
+
+export function recordedCavities(value?: string) {
+  const match = /^(\d+)(?:\.0+)?\s*(?:孔(?:\s*\/\s*模)?)?$/.exec(value?.normalize('NFKC').trim() ?? '')
+  const count = Number(match?.[1])
+  return Number.isSafeInteger(count) && count >= 1 && count <= MAX_MOLDS_PER_CARD ? count : undefined
+}
+
+export function estimateOrderMolds(quantity?: number | null, cavities?: number | null, rate?: number | null) {
+  if (!quantity || !Number.isSafeInteger(quantity) || quantity < 1) return undefined
+  if (!cavities || !Number.isInteger(cavities) || cavities < 1 || cavities > MAX_MOLDS_PER_CARD) return undefined
+  if (rate == null || rate < 0 || rate > 100 || !/^\d+(\.\d{1,2})?$/.test(String(rate))) return undefined
+  const numerator = BigInt(quantity) * BigInt(10_000 + Math.round(rate * 100))
+  const divisor = BigInt(cavities) * 10_000n
+  const estimate = (numerator + divisor - 1n) / divisor
+  return Number(estimate)
+}
+
 export function splitPlannedMolds(total: number | null | undefined, per: number) {
-  if (!Number.isInteger(total) || !total || total < 1 || !Number.isInteger(per) || per < 1 || Math.ceil(total / per) > 500) return []
+  if (!total || !Number.isInteger(total) || total < 1 || total > MAX_PLANNED_MOLDS) return []
+  if (!Number.isInteger(per) || per < 1 || per > MAX_MOLDS_PER_CARD || Math.ceil(total / per) > MAX_CARDS_PER_PLAN) return []
   return Array.from({length: Math.ceil(total / per)}, (_, i) => Math.min(per, total - i * per))
 }
 export type FlowCard = { id: string; card_no: string; group_id: string; code: string; sequence: number; denominator: number; planned_molds: number; original_date: string; printed_at?: string | null; pending_print_job_id?: string | null; has_usage?: boolean | null; reprint_count: number; status: string; process_todos?: Array<{stage:string;label:string;role:string;state:string;notice:string;employees:string[];fact_ids:string[]}> }

@@ -130,7 +130,40 @@ def resolve(params):
     return product, run, orders, candidates
 
 
-def applicable_standards(product, run, orders, inspections=None):
+def same_reference_only_text(documents):
+    # Digests canonicalize numeric limits. The reference-only rows retain
+    # their actual text as a separate requirement for sharing a paper card.
+    def reference_text(document):
+        reference_items = {
+            (row["category"], row["version"], row["key"])
+            for row in document["selection"].get("reference_only", [])
+        }
+        return frozenset(
+            (group["category"], group["version"], row["item"], row["lower"], row["upper"])
+            for group in document["groups"] for row in group["rows"]
+            if (group["category"], group["version"], ci.item_key(row["item"])) in reference_items
+        )
+
+    return len({reference_text(doc) for doc in documents}) == 1
+
+
+def common_order_adoption_key(orders, documents):
+    if len(orders) < 2 or {doc["order_id"] for doc in documents} != {order.pk for order in orders}:
+        return ""
+    if len({o.product_specification_id for o in orders}) != 1:
+        return ""
+    customers = {order_customer_key(o) for o in orders}
+    identities = {(doc["customer_code"], doc["project_no"]) for doc in documents}
+    if (len(customers) != 1 or not next(iter(customers)) or len(identities) != 1
+            or not all(next(iter(identities)))):
+        return ""
+    if any(doc["status"] not in ("CONFIRMED", "INHERITED") for doc in documents):
+        return ""
+    keys = {doc["adoption_key"] for doc in documents}
+    return next(iter(keys)) if len(keys) == 1 and "" not in keys and same_reference_only_text(documents) else ""
+
+
+def applicable_standards(product, run, orders, inspections=None, documents=None):
     if not run and not orders:
         # Product-profile inspection is not an applicability decision for a job.
         return list(StandardRevision.objects.filter(product=product).order_by("-version"))
@@ -149,24 +182,34 @@ def applicable_standards(product, run, orders, inspections=None):
     qs = qs.filter(scope)
     ids = [o.pk for o in orders]
     qs = qs.filter(Q(applicable_order__isnull=True) | Q(applicable_order_id__in=ids))
+    direct_batch = not run and len(orders) > 1
+    if direct_batch and documents is None:
+        documents = ci.card_payloads(orders, inspections)
+    shared_key = common_order_adoption_key(orders, documents) if direct_batch else ""
     result = []
     for row in qs.order_by("-version"):
         adopted = row.snapshot.get("customer_reference")
-        if adopted and (len(orders) != 1 or adopted.get("order_id") != orders[0].pk or adopted.get("key") != ci.adoption_key(inspections.get(orders[0].pk))):
-            continue
+        if adopted:
+            if direct_batch:
+                if (not shared_key or row.applicable_order_id not in ids
+                        or adopted.get("order_id") != row.applicable_order_id or adopted.get("key") != shared_key):
+                    continue
+            elif (len(orders) != 1 or adopted.get("order_id") != orders[0].pk
+                  or adopted.get("key") != ci.adoption_key(inspections.get(orders[0].pk))):
+                continue
         applicability = row.snapshot.get("applicability", {})
         project_nos = {v["project_no"] for v in inspections.values() if v["project_no"]} or {product.customer_product_no}
         if applicability.get("customer_product_no") and any(ci.code(v) != ci.code(applicability["customer_product_no"]) for v in project_nos):
             continue
         if applicability.get("station_id") and (not run or applicability["station_id"] != run.station_id):
             continue
-        if row.applicable_order_id and len(ids) != 1:
+        if row.applicable_order_id and len(ids) != 1 and not (direct_batch and adopted):
             continue
         result.append(row)
     return result
 
 
-def require_compatible_orders(product, orders, standard):
+def require_compatible_orders(product, orders, standard, *, shared_key=""):
     # An order exception is not proof that the other orders share it. Split the
     # physical scope explicitly instead of silently adopting a base version.
     if len(orders) <= 1:
@@ -176,8 +219,14 @@ def require_compatible_orders(product, orders, standard):
         snapshot = row.snapshot
         criteria = sorted(tuple(str(c.get(key, "")) for key in ("name", "stage", "lower", "upper", "unit", "limit_mode", "upper_inclusive", "lower_inclusive", "method", "requirement_state", "follow_package")) for c in snapshot.get("criteria", []))
         return (row.whole_mold, criteria, snapshot.get("route", {}), snapshot.get("process_parameters", {}), snapshot.get("hardness", {}), snapshot.get("bake", {}))
-    if any(standard is None or signature(row) != signature(standard) for row in exceptions):
-        raise ValidationError({"order_ids": "共单包含独立生效的订单特规且技术要求不一致；请先核对技术兼容性并明确拆段，不自动合用通用标准。"})
+    selected = signature(standard) if standard else None
+    for row in exceptions:
+        reference = row.snapshot.get("customer_reference")
+        if (shared_key and reference and reference.get("order_id") == row.applicable_order_id
+                and reference.get("key") and reference["key"] != shared_key):
+            continue
+        if selected != signature(row):
+            raise ValidationError({"order_ids": "共单包含独立生效的订单特规且技术要求不一致；请先核对技术兼容性并明确拆段，不自动合用通用标准。"})
 
 
 def source_rows(product, orders):
@@ -264,10 +313,23 @@ def context(params, user):
     from .views import group_data
     product, run, orders, runs = resolve(params)
     inspections = ci.get_order_snapshots(orders)
+    documents = ci.card_payloads(orders, inspections)
     direct_batch = not run and len(orders) > 1
+    shared_key = common_order_adoption_key(orders, documents) if direct_batch else ""
+    groups = list(groups_for(run, orders, product))
+    editable = groups
+    batch_block = ""
     if direct_batch:
-        check_direct_batch(orders, inspections)
-    standards = applicable_standards(product, run, orders, inspections)
+        # A different selection must not silently repurpose either a draft or issued paper.
+        direct_ids = {o.pk for o in orders}
+        editable = [g for g in groups if g.run_id is None and {o["id"] for o in g.snapshot.get("orders", [])} == direct_ids]
+        try:
+            check_direct_batch(orders, inspections, documents, shared_key)
+        except ValidationError as error:
+            if not any(g.status == "GENERATED" for g in editable):
+                raise
+            batch_block = str(error.detail["order_ids"])
+    standards = applicable_standards(product, run, orders, inspections, documents)
     active = [s for s in standards if s.status == "ACTIVE"]
     # Order exceptions must be explicitly selected if they coexist with a base.
     adopted = [s for s in active if s.snapshot.get("customer_reference")]
@@ -277,20 +339,15 @@ def context(params, user):
         if chosen is None:
             raise ValidationError({"standard_id": "所选版本不适用当前客户/订单/模具。"})
     conflicts = conflict_items(product, orders, chosen)
-    groups = list(groups_for(run, orders, product))
-    direct_ids = {o.pk for o in orders}
-    editable = groups
-    if direct_batch:
-        # Only resume a draft for exactly this set of orders. Overlapping
-        # drafts cannot be silently repurposed by a different selection.
-        editable = [g for g in groups if g.run_id is None and {o["id"] for o in g.snapshot.get("orders", [])} == direct_ids]
-    drafts = [g for g in editable if g.status == "DRAFT"]
+    drafts = [g for g in editable if g.status == "DRAFT" and not batch_block]
     preferred = drafts[0] if len(drafts) == 1 else next((g for g in editable if g.status == "GENERATED" and g.run_id == (run.pk if run else None)), None)
     if preferred is None:
         preferred = next((g for g in editable if g.status == "GENERATED" and (not run or g.run_id is None)), None)
     occupied = ranges_for(run)
     available = free_ranges(run.planned_mold_count, occupied) if run and is_open_run(run) else []
     missing = []
+    if direct_batch and inspections and not shared_key and not batch_block:
+        missing.append("翔邦原表尚未完成核对。可保存准备，完成所选项次核对后再共用标准。")
     if not chosen:
         missing.append("唯一适用的生效标准（可先保存待准备）")
     if any(not c["resolved_by_standard"] for c in conflicts):
@@ -299,7 +356,11 @@ def context(params, user):
         missing.append("多份历史准备尚未合并，请明确选择原草稿，不自动覆盖")
     if run and is_open_run(run) and not available and not drafts:
         missing.append("本段已全部备卡，请查看原卡，不重发整套")
-    paper_inspection = ci.frozen_selection(ci.card_payloads(orders, inspections))
+    paper_inspection = ci.frozen_selection(documents) if not batch_block else None
+    can_maintain_standard = can_maintain(user)
+    representative = None
+    if shared_key and not batch_block and can_maintain_standard and settings.FLOW_CARDS_WRITE_ENABLED:
+        representative = chosen.applicable_order_id if chosen in adopted else orders[0].pk
     process = {k: getattr(product, k) for k in ("primary_curing", "secondary_curing", "total_cavities", "effective_cavities", "actual_material_length", "actual_cut_weight", "large_strip_weight_g", "large_strip_count", "small_strip_weight_g", "small_strip_count", "forming_material_weight_g") if hasattr(product, k)}
     visible_groups = groups[:20]
     review_groups = {g.pk:g for g in [*visible_groups, *([preferred] if preferred else [])] if g.status == "GENERATED"}
@@ -309,11 +370,14 @@ def context(params, user):
         comparison = summary(product, snapshot={**frozen, "process_parameters": g.snapshot.get("process_parameters", frozen.get("process_parameters", {}))})
         original_reviews[str(identity)] = [r for r in comparison if r["key"] in ("primary_curing_time", "pressure") and r["warning"] and (r.get("raw_reference") or r["value"] != "未提供")]
     return {"preparation_enabled": True, "write_enabled": settings.FLOW_CARDS_WRITE_ENABLED,
-            "can_maintain_standard": can_maintain(user),
+            "can_maintain_standard": can_maintain_standard,
+            "batch_inspection_order_id": representative,
+            "batch_inspection_adoption_key": shared_key if representative else None,
+            "batch_preparation_block": batch_block or None,
             "product": {"id": product.pk, "name": product.product_name, "specification": product.specification, "material": product.material, "customer_product_no": product.customer_product_no},
             "order_plan": not bool(run), "run_id": run.pk if run else None, "mold_id": run.mold_id if run else None,
             "order_ids": [o.pk for o in orders], "orders": [card_order(o, inspections) for o in orders],
-            "batch_order_quantity": sum(o.order_quantity for o in orders) if direct_batch else None,
+            "batch_order_quantity": sum(o.order_quantity for o in orders) if not run and orders else None,
             "runs": [{"id": r.pk, "segment_no": r.segment_no, "status": r.status, "status_display": r.get_status_display(), "station_id": r.station_id, "mold_id": r.mold_id, "planned_molds": r.planned_mold_count, "historical": not is_open_run(r), "ranges": ranges_for(r)} for r in runs],
             "suggested_molds": available[0][1] - available[0][0] + 1 if available else None,
             "available_ranges": available, "occupied_ranges": occupied,
@@ -360,14 +424,25 @@ def check_customer_inspections(orders, inspections):
         raise ValidationError({"order_ids": "翔邦订单客户代号、项目或类别限值不同／未确认，请分别备卡；不影响原生产任务。"})
 
 
-def check_direct_batch(orders, inspections):
+def check_direct_batch(orders, inspections, documents, shared_key):
     customers = {order_customer_key(o) for o in orders}
     if len(customers) != 1 or not next(iter(customers)):
         raise ValidationError({"order_ids": "跨客户或客户身份不明，请分开制卡。"})
     identities = {(s["customer_code"], s["project_no"]) for s in inspections.values()}
-    if inspections and (len(inspections) != len(orders) or len(identities) != 1 or any(not code for code, _ in identities)):
+    if inspections and (len(inspections) != len(orders) or len(identities) != 1 or not all(next(iter(identities)))):
         raise ValidationError({"order_ids": "客户代号或项目不一致／待确认，请分开制卡。"})
     check_customer_inspections(orders, inspections)
+    if not inspections or shared_key:
+        return
+    if any(doc["status"] == "CONFLICT" for doc in documents):
+        raise ValidationError({"order_ids": "翔邦原表存在待核对冲突，请分别核对订单原表。"})
+    # Identical pending documents can be used for estimation and a draft. Only
+    # reviewed documents can grant an adopted candidate or reach generation.
+    raw_keys = {ci.adoption_key(s) for s in inspections.values()}
+    if len(raw_keys) != 1 or "" in raw_keys:
+        raise ValidationError({"order_ids": "翔邦原表或一次加硫／二烤条件不同，请按相同要求分开选择。"})
+    if not same_reference_only_text(documents):
+        raise ValidationError({"order_ids": "翔邦原表仅供参考的原文不一致，请按相同要求分开选择。"})
 
 
 def batch_mold_estimate(data, orders):
@@ -401,12 +476,17 @@ def build_plan(data, exclude=None):
     if run and not is_open_run(run):
         raise ValidationError({"run_id": "已完成/已取消任务只作历史；请先明确安排新的生产段。"})
     inspections = ci.get_order_snapshots(orders)
+    direct_batch = not run and len(orders) > 1
+    documents = ci.card_payloads(orders, inspections)
+    shared_key = common_order_adoption_key(orders, documents) if direct_batch else ""
     standard_id = data.get("standard_id")
-    candidates = applicable_standards(product, run, orders, inspections)
+    candidates = applicable_standards(product, run, orders, inspections, documents)
     if not standard_id:
         active = [v for v in candidates if v.status == "ACTIVE"]
-        if len(active) == 1 and all(c["resolved_by_standard"] for c in conflict_items(product, orders, active[0])):
-            standard_id = active[0].pk
+        adopted = [v for v in active if direct_batch and v.snapshot.get("customer_reference")]
+        automatic = adopted or active
+        if len(automatic) == 1 and all(c["resolved_by_standard"] for c in conflict_items(product, orders, automatic[0])):
+            standard_id = automatic[0].pk
     standard = next((v for v in candidates if str(v.pk) == str(standard_id)), None)
     if standard_id and (not standard or standard.status not in ("ACTIVE", "DRAFT")):
         raise ValidationError({"standard_id": "标准已被替代或客户/订单/模具/机台不适用。"})
@@ -415,13 +495,12 @@ def build_plan(data, exclude=None):
         raise ValidationError({"order_ids": "跨客户/身份不明的订单不能合并制卡。"})
     if any(o.product_specification_id != product.pk for o in orders):
         raise ValidationError({"product_id": "共单必须是明确的同一产品档案。"})
-    direct_batch = not run and len(orders) > 1
     if direct_batch:
-        check_direct_batch(orders, inspections)
+        check_direct_batch(orders, inspections, documents, shared_key)
     else:
         check_customer_inspections(orders, inspections)
     if standard or not direct_batch:
-        require_compatible_orders(product, orders, standard)
+        require_compatible_orders(product, orders, standard, shared_key=shared_key)
     occupied = ranges_for(run, exclude)
     # Old groups have no structured range; never guess their historical coverage.
     if run and CardGroup.objects.filter(run=run).exclude(pk=exclude).exclude(status="VOID").filter(range_start__isnull=True).exists():
@@ -429,7 +508,7 @@ def build_plan(data, exclude=None):
     available = free_ranges(run.planned_mold_count, occupied) if run else []
     start = s.integer(data.get("range_start") or (available[0][0] if available else 1), "range_start")
     planned = data.get("planned_molds")
-    estimate = batch_mold_estimate(data, orders) if direct_batch else None
+    estimate = batch_mold_estimate(data, orders) if not run else None
     basis = "尚未确认本段计划"
     arranged = data.get("arranged_quantity")
     output = data.get("confirmed_effective_output")
@@ -471,8 +550,7 @@ def build_plan(data, exclude=None):
             "molds_per_card": data.get("molds_per_card") or (standard.snapshot.get("packaging", {}).get("molds_per_card", 100) if standard else 100)}
     plan = s.group_plan(body, separate_customer_reference=True)
     plan["snapshot"]["orders"] = [card_order(o, inspections) for o in orders]
-    plan["snapshot"]["customer_inspections"] = ci.card_payloads(orders, inspections)
-    documents = plan["snapshot"]["customer_inspections"]
+    plan["snapshot"]["customer_inspections"] = documents
     if "paper_inspection_items" in data or ci.frozen_selection(documents) is not None:
         defaults = (standard.snapshot.get("packaging", {}).get("paper_inspection_items", []) if standard else [])
         plan["snapshot"]["paper_inspection_items"] = ci.paper_items(data.get("paper_inspection_items", defaults), documents)
@@ -582,11 +660,15 @@ def validate_generation(group):
     if len({order_customer_key(o) for o in orders}) != 1 or any(o.product_specification_id != group.product_id for o in orders):
         raise ValidationError({"order_ids": "生产段客户或产品身份不一致，不能共用实物卡。"})
     inspections = ci.get_order_snapshots(orders)
-    if not group.run_id and len(orders) > 1:
-        check_direct_batch(orders, inspections)
+    current_source = ci.card_payloads(orders, inspections)
+    direct_batch = not group.run_id and len(orders) > 1
+    shared_key = common_order_adoption_key(orders, current_source) if direct_batch else ""
+    if direct_batch:
+        check_direct_batch(orders, inspections, current_source, shared_key)
+        if inspections and not shared_key:
+            raise ValidationError({"standard_id": "请先核对所选翔邦订单的原表，再共用本批标准。"})
     else:
         check_customer_inspections(orders, inspections)
-    current_source = ci.card_payloads(orders, inspections)
     before_source = group.snapshot.get("customer_inspections", [])
     def source_key(refs):
         return {i["order_id"]: (i["digest"], i["groups"], i["reference"], i["status"], i.get("selection", {}).get("policy")) for i in refs}
@@ -609,8 +691,8 @@ def validate_generation(group):
                          or c["unit"] != raw["unit"] or not all(c.get(f"{side}_inclusive", True) for side in ("lower", "upper")))) or (
                     not raw and stage in ("MOLDING_HARDNESS", "BAKED_HARDNESS", "DIMENSION")):
                 raise ValidationError({"standard_id": "所选标准的检验阶段或限值与本单原表不符，请按 2001 成型、6001 成品检验重新带入。"})
-    require_compatible_orders(group.product, orders, group.standard)
-    if group.standard not in applicable_standards(group.product, group.run, orders, inspections):
+    require_compatible_orders(group.product, orders, group.standard, shared_key=shared_key)
+    if group.standard not in applicable_standards(group.product, group.run, orders, inspections, current_source):
         raise ValidationError({"standard_id": "标准适用条件已变化，请重新核对。"})
     if group.snapshot.get("standard", {}).get("snapshot") != group.standard.snapshot:
         raise ValidationError({"standard_id": "标准内容已变化，请重开草稿重新核对，不用新内容冒充原快照。"})

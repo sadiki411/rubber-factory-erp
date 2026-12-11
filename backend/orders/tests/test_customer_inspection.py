@@ -5,7 +5,7 @@ from copy import deepcopy
 from unittest.mock import patch
 import uuid
 
-from django.contrib.auth.models import Permission
+from django.contrib.auth.models import Group, Permission
 from django.core.management import call_command
 from django.test import override_settings
 from openpyxl import load_workbook
@@ -13,14 +13,14 @@ from reportlab.platypus import Paragraph
 from rest_framework.test import APITestCase
 
 from flowcards import preparation as prep, services
-from flowcards.models import InternalCard, PrintJob
+from flowcards.models import InternalCard, PrintJob, StandardRevision
 from flowcards.pdf import render_cards
 from orders import customer_inspection as ci
 from erp.inspection_labels import ITEM_NOTES, inspection_item_label
 from orders.imports import preview_business_workbook, commit_business_batch
 from orders.models import BusinessImportBatch, CustomerInspectionReview, OrderInspectionSource, ProductInspectionCriterion, ProductSpecification
 from quality.models import QualityOrder
-from production.models import ProductionStation
+from production.models import ProductionRun, ProductionRunOrder, ProductionStation
 from . import test_imports as fixtures
 
 
@@ -118,6 +118,170 @@ class CustomerInspectionTests(APITestCase):
                 "process_parameters":{"mold_temperature_range":{"lower":"175","upper":"180","unit":"℃","state":"CONFIRMED"},
                                       "primary_curing_time":{"lower":"160","upper":"180","unit":"s","state":"CONFIRMED"}},
                 "packaging":{"simple_entry":True}, "bake":{"state":"NOT_APPLICABLE"}, "criteria":[], **patch}
+
+    def confirm_and_adopt(self, order, **standard_fields):
+        data = self.read(order)
+        confirmed = self.client.post(self.endpoint(order), {"action": "confirm", "digest": data["digest"]})
+        self.assertEqual(confirmed.status_code, 200, confirmed.data)
+        path = "/api/flow-cards/standards/"
+        saved = self.client.post(path, self.adoption_body(order, data, **standard_fields), format="json")
+        self.assertEqual(saved.status_code, 201, saved.data)
+        activated = self.client.post(f"{path}{saved.data['id']}/activate/", {})
+        self.assertEqual(activated.status_code, 200, activated.data)
+        return StandardRevision.objects.get(pk=saved.data["id"])
+
+    def test_batch_reuses_reviewed_order_standard_with_independent_paper_stages_and_raw_reference(self):
+        rows = [
+            ("2001", "C/S-A", 2.8, 3.2, "mm"),
+            ("6001", "C/S-A", 2.9, 3.1, "mm"),
+            ("2001", "EXPANDCHK", 1, 1, None),
+        ]
+        first, _, _ = self.order(bake=True, extra=rows)
+        second, _, _ = self.order("CI-SHARED", day=3, bake=True, extra=rows)
+        self.grant()
+        self.assertEqual([self.read(o)["status"] for o in (first, second)], ["PENDING", "PENDING"])
+        scope = {"order_ids": [second.pk, first.pk], "order_plan": True}
+        self.assertIsNone(prep.context(scope, self.user)["batch_inspection_order_id"])
+        standard = self.confirm_and_adopt(
+            first, dimension_count=1, bake={"state": "APPLICABLE", "temperature_value": "150", "minutes_value": "120"}
+        )
+        self.assertEqual(self.read(second)["status"], "CONFIRMED")
+        context = prep.context(scope, self.user)
+        self.assertEqual(context["batch_inspection_order_id"], first.pk)
+        self.assertEqual(context["auto_standard_id"], standard.pk)
+        self.assertEqual({r["id"] for r in context["paper_inspection_options"]},
+                         {"2001:C/S-A", "6001:C/S-A", "2001:FLASH"})
+        self.assertIsNone(prep.context({"order_id": second.pk, "order_plan": True}, self.user)["auto_standard_id"])
+        request = {**scope, "product_id": first.product_specification_id, "planned_molds": 160, "card_molds": [100, 60]}
+        with self.assertRaisesMessage(services.ValidationError, "纸卡项目已变化"):
+            prep.build_plan({**request, "paper_inspection_items": ["2001:EXPANDCHK"]})
+        default = prep.build_plan(request)
+        self.assertEqual(default["snapshot"]["paper_inspection_items"], [])
+        draft = prep.save_draft({**request, "paper_inspection_items": ["6001:C/S-A"],
+                                 "request_key": uuid.uuid4().hex}, self.user)
+        issued = services.generate_group(draft, self.user)
+        self.assertEqual(issued.standard_id, standard.pk)
+        self.assertCountEqual(issued.orders.values_list("pk", flat=True), [first.pk, second.pk])
+        self.assertEqual(list(issued.cards.values_list("planned_molds", flat=True)), [100, 60])
+        self.assertNotIn("EXPANDCHK", [row["name"] for row in standard.snapshot["criteria"]])
+        for doc in issued.snapshot["customer_inspections"]:
+            self.assertEqual(doc["selection"]["reference_only"][0]["key"], "EXPANDCHK")
+        with patch("reportlab.pdfgen.canvas.Canvas.drawString", autospec=True) as draw:
+            render_cards([(issued.cards.first(), 0)])
+        labels = "\n".join(str(c.args[3]) for c in draw.call_args_list)
+        for printed in ("61～65 度", "烤后硬度（6001）  61～69 度", "2.9～3.1 mm"):
+            self.assertIn(printed, labels)
+        for omitted in ("2.8～3.2 mm", "EXPANDCHK"):
+            self.assertNotIn(omitted, labels)
+
+        self.user.user_permissions.clear()
+        ordinary = type(self.user).objects.get(pk=self.user.pk)
+        self.assertIsNone(prep.context(scope, ordinary)["batch_inspection_order_id"])
+        self.assertEqual(prep.context(scope, ordinary)["auto_standard_id"], standard.pk)
+        self.grant()
+        readonly = Group.objects.create(name="GPT只读测试")
+        self.user.groups.add(readonly)
+        self.assertIsNone(prep.context(scope, self.user)["batch_inspection_order_id"])
+        self.user.groups.remove(readonly)
+        with override_settings(FLOW_CARDS_WRITE_ENABLED=False):
+            self.assertIsNone(prep.context(scope, self.user)["batch_inspection_order_id"])
+
+        # The source can change after issuance. Looking up the same selection
+        # must still show the original paper with its original snapshot.
+        before = deepcopy(issued.snapshot)
+        source = OrderInspectionSource.objects.get(order=second)
+        source.snapshot["reference"]["secondary"]["time_lower"] = "150"
+        source.save(update_fields=["snapshot"])
+        blocked = prep.context(scope, self.user)
+        self.assertEqual(blocked["preferred_group"]["id"], str(issued.pk))
+        self.assertIn("二烤条件不同", blocked["batch_preparation_block"])
+        self.assertIsNone(blocked["batch_inspection_order_id"])
+        issued.refresh_from_db()
+        self.assertEqual(issued.snapshot, before)
+        self.assertEqual(self.client.get(f"/api/flow-cards/cards/{issued.cards.first().pk}/").status_code, 200)
+        self.assertFalse(ProductionRun.objects.exists())
+
+    def test_batch_rejects_changed_identity_process_and_reference_only_text(self):
+        reference = [("2001", "EXPANDCHK", 1, 1, None)]
+        first, _, _ = self.order(extra=reference)
+        changed_customer, _, _ = self.order("CI-CUSTOMER", customer="L", extra=reference)
+        changed_project, _, _ = self.order("CI-PROJECT", project="XP-2", extra=reference)
+        changed_cure, _, _ = self.order("CI-CURE", bake=True, extra=reference)
+        changed_text, _, _ = self.order("CI-RAW", extra=reference)
+        conflict, _, _ = self.order("CI-CONFLICT", extra=[("2001", "毛边", 0, .25, "mm")])
+        other_product, _, _ = self.order("CI-PRODUCT", extra=reference)
+        product = ProductSpecification.objects.create(specification="CI-DIFFERENT-PRODUCT", material="N7200")
+        QualityOrder.objects.filter(pk=other_product.pk).update(product_specification=product)
+        self.grant()
+        self.confirm_and_adopt(first)
+        self.assertEqual(self.read(conflict)["status"], "CONFLICT")
+        source = OrderInspectionSource.objects.get(order=changed_text)
+        raw = next(row for group in source.snapshot["groups"] for row in group["rows"] if row["item"] == "EXPANDCHK")
+        raw["lower"] = "1.0"  # Numeric review digest stays the same.
+        source.save(update_fields=["snapshot"])
+        self.assertEqual(self.read(changed_text)["adoption_key"], self.read(first)["adoption_key"])
+        for second, error in [
+            (changed_customer, "客户代号或项目不一致"),
+            (changed_project, "客户代号或项目不一致"),
+            (changed_cure, "二烤条件不同"),
+            (changed_text, "原文不一致"),
+            (conflict, "类别限值不同"),
+            (other_product, "来源未明确关联同一产品"),
+        ]:
+            with self.subTest(order_id=second.pk), self.assertRaisesMessage(services.ValidationError, error):
+                prep.build_plan({"order_ids": [first.pk, second.pk], "order_plan": True})
+
+    def test_batch_inherited_order_rechecks_current_review_before_issuing(self):
+        first, _, _ = self.order()
+        second, _, _ = self.order("CI-INHERIT-BATCH", include=False, day=3)
+        self.grant()
+        standard = self.confirm_and_adopt(first)
+        review = CustomerInspectionReview.objects.get(order=first)
+        result = self.client.post(self.endpoint(second), {"action": "inherit", "review_id": review.pk})
+        self.assertEqual(result.status_code, 200, result.data)
+        self.assertEqual(self.read(second)["status"], "INHERITED")
+        body = {"order_ids": [first.pk, second.pk], "order_plan": True,
+                "product_id": first.product_specification_id, "planned_molds": 80, "standard_id": standard.pk}
+        draft = prep.save_draft({**body, "request_key": uuid.uuid4().hex}, self.user)
+        review.delete()
+        self.assertEqual(self.read(first)["status"], "PENDING")
+        self.assertIsNone(prep.context(body | {"standard_id": None}, self.user)["batch_inspection_order_id"])
+        self.assertNotIn(standard, prep.applicable_standards(first.product_specification, None, [first, second]))
+        with self.assertRaisesMessage(services.ValidationError, "请先核对所选翔邦订单"):
+            services.generate_group(draft, self.user)
+        self.assertFalse(InternalCard.objects.exists())
+
+    def test_stale_adopted_exception_skipped_only_for_direct_batches(self):
+        first, _, _ = self.order()
+        second, _, _ = self.order("CI-STALE-BATCH", day=3)
+        self.grant()
+        standard = self.confirm_and_adopt(first)
+        stale = self.confirm_and_adopt(second, whole_mold="REQUIRED")
+        stale.snapshot["customer_reference"]["key"] = "obsolete-key"
+        stale.save(update_fields=["snapshot"])
+        body = {"order_ids": [first.pk, second.pk], "order_plan": True, "planned_molds": 80}
+        self.assertEqual(prep.build_plan(body)["standard"], standard)
+        self.assertEqual(prep.build_plan(body)["snapshot"]["orders"][1]["id"], second.pk)
+        base_body = self.adoption_body(first, self.read(first), source_kind="FACTORY_PROCESS")
+        del base_body["customer_reference"]
+        del base_body["applicable_order_id"]
+        base = prep.activate_standard(services.confirm_standard(base_body, self.user), self.user)
+        run = ProductionRun.objects.create(
+            order=first, product_specification=first.product_specification, order_no=first.order_no,
+            specification=first.specification, material=first.material, order_quantity=first.order_quantity,
+            cavities=16, planned_mold_count=160, is_ledger_only=True, created_by=self.user,
+        )
+        ProductionRunOrder.objects.create(run=run, order=second, planned_quantity=second.order_quantity)
+        self.assertNotIn(standard, prep.applicable_standards(first.product_specification, run, [first, second]))
+        with self.assertRaisesMessage(services.ValidationError, "独立生效的订单特规"):
+            prep.build_plan({**body, "run_id": run.pk, "standard_id": base.pk})
+
+        internal_body = self.adoption_body(second, self.read(second), whole_mold="REQUIRED",
+                                           source_kind="FACTORY_PROCESS", customer_key="翔邦")
+        del internal_body["customer_reference"]
+        prep.activate_standard(services.confirm_standard(internal_body, self.user), self.user)
+        with self.assertRaisesMessage(services.ValidationError, "独立生效的订单特规"):
+            prep.build_plan({**body, "standard_id": standard.pk})
 
     def test_adopt_reuses_imported_2001_without_bake_and_prints_finished_hardness(self):
         order, _, _ = self.order()
