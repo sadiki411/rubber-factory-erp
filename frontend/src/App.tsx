@@ -1,4 +1,4 @@
-import { Alert, Button, Result, Skeleton } from 'antd'
+import { Alert, Button, Modal, Result, Skeleton } from 'antd'
 import { type QueryClient, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { lazy, Suspense, useEffect } from 'react'
@@ -38,7 +38,8 @@ function sessionScope(session?: SessionResponse) {
 }
 
 function clearSessionData(queryClient: QueryClient) {
-  // Production replies and open drawers can contain settlements as well as analysis data.
+  // Production responses and open confirmations can contain settlements as well as analysis data.
+  Modal.destroyAll()
   queryClient.removeQueries({ predicate: ({ queryKey }) => queryKey[0] !== 'session' })
   queryClient.getMutationCache().clear()
 }
