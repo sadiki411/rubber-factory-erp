@@ -38,6 +38,8 @@ COPY backend/analytics/*.py /app/backend/analytics/
 COPY backend/analytics/migrations/*.py /app/backend/analytics/migrations/
 COPY backend/flowcards/*.py /app/backend/flowcards/
 COPY backend/flowcards/migrations/*.py /app/backend/flowcards/migrations/
+COPY backend/dispatch/*.py /app/backend/dispatch/
+COPY backend/dispatch/migrations/*.py /app/backend/dispatch/migrations/
 COPY deploy/ /app/deploy/
 
 RUN chmod +x /app/deploy/backend-entrypoint.sh /app/deploy/backup-loop.sh

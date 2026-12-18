@@ -165,6 +165,27 @@ jobs:
             type=semver,pattern={{major}}
             type=sha
 
+      - name: Load backend image for isolated startup check
+        if: matrix.image == 'backend'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          load: true
+          tags: erp-backend:startup-check
+          cache-from: type=gha,scope=backend
+
+      - name: Verify packaged Django apps and migrations before publication
+        if: matrix.image == 'backend'
+        run: |
+          docker run --rm --network none -e DJANGO_DEBUG=1 -e SQLITE_PATH=/tmp/smoke.sqlite3 \
+            --entrypoint /bin/sh erp-backend:startup-check -ec '
+              python manage.py check
+              python manage.py migrate --noinput
+              python manage.py makemigrations --check --dry-run
+            '
+
       - name: Build and push image
         uses: docker/build-push-action@v6
         with:

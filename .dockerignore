@@ -18,6 +18,7 @@ backend/staticfiles/
 backend/**/__pycache__/
 backend/**/*.pyc
 backend/molds/tests/
+backend/dispatch/test_*.py
 
 frontend/node_modules/
 frontend/dist/

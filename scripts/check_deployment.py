@@ -16,6 +16,15 @@ web_dockerfile = (ROOT / "deploy" / "web.Dockerfile").read_text(encoding="utf-8"
 backend_dockerfile = (ROOT / "deploy" / "backend.Dockerfile").read_text(encoding="utf-8")
 compose_config = (ROOT / "compose.yaml").read_text(encoding="utf-8")
 
+for migrations in (ROOT / "backend").glob("*/migrations"):
+    app = migrations.parent.name
+    for directory in (app, f"{app}/migrations"):
+        require(
+            backend_dockerfile,
+            f"COPY backend/{directory}/*.py /app/backend/{directory}/",
+            "deploy/backend.Dockerfile Django app and migrations",
+        )
+
 require(nginx_config, "root /usr/share/nginx/html;", "deploy/nginx.conf")
 require(nginx_config, "try_files $uri $uri/ /index.html;", "deploy/nginx.conf")
 require(
