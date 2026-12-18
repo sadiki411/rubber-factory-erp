@@ -238,3 +238,5 @@
 [E24]: ../android-app/README.md
 [E25]: ../wechat-miniprogram/README.md
 [E26]: ../README.md
+
+2026-12-18 派工版本部署健康检查失败，临时恢复分支仅用已验证的 d4cee6d 双镜像和原备份流程恢复服务，保留正式数据。
