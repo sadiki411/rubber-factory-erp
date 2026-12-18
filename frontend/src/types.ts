@@ -5,6 +5,7 @@ export interface User {
   username: string
   display_name?: string
   read_only?: boolean
+  dispatch_only?: boolean
   can_manage_business?: boolean
 }
 
@@ -390,6 +391,7 @@ export type OrderProcessCardStatus = 'NOT_RECEIVED' | 'PARTIAL' | 'RECEIVED'
 export interface ProductSpecification {
   id: number
   product_name: string
+  default_inspection_mode?: 'UNSET' | 'MANUAL' | 'MACHINE'
   customer_product_no?: string
   specification?: string
   material?: string
@@ -1120,6 +1122,10 @@ export interface QualityEmployee {
   role: QualityEmployeeRole
   role_display?: string
   production_enabled?: boolean
+  work_start_time?: string | null
+  work_end_time?: string | null
+  lunch_start_time?: string | null
+  lunch_end_time?: string | null
   is_active: boolean
   notes?: string
 }

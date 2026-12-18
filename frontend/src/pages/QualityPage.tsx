@@ -12,6 +12,7 @@ import {
 } from '@ant-design/icons'
 import { Alert, App, AutoComplete, Button, Card, Col, DatePicker, Empty, Grid, Input, Pagination, Progress, Row, Select, Skeleton, Space, Statistic, Table, Tabs, Tag, Typography } from 'antd'
 import type { TableColumnsType } from 'antd'
+import { shiftText } from '../components/dispatchDefaults'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import dayjs, { type Dayjs } from 'dayjs'
 import { useEffect, useMemo, useState } from 'react'
@@ -683,6 +684,7 @@ export function QualityPage() {
     { title: '工号', dataIndex: 'employee_no', fixed: 'left', width: 130, render: (value) => <strong>{value}</strong> },
     { title: '姓名', dataIndex: 'name', width: 130 },
     { title: '班组', dataIndex: 'team', width: 150, render: (value) => value || '-' },
+    { title: '后道作息', key: 'shift', width: 245, render: (_, row) => row.role === 'PRODUCTION' ? '—' : shiftText(row) },
     { title: '岗位角色', dataIndex: 'role', width: 190, render: (value: QualityEmployeeRole, row) => <Space size={4} wrap>{row.production_enabled && value !== 'PRODUCTION' && <Tag color="green">前端生产</Tag>}<Tag color={ROLE_META[value]?.color}>{row.role_display || ROLE_META[value]?.text || value}</Tag></Space> },
     { title: '状态', dataIndex: 'is_active', width: 100, render: (value) => <Tag color={value ? 'success' : 'default'}>{value ? '启用' : '停用'}</Tag> },
     { title: '备注', dataIndex: 'notes', ellipsis: true, render: (value) => value || '-' },
@@ -772,7 +774,7 @@ export function QualityPage() {
       children: <div className="quality-tab-content">
         <div className="section-heading"><div><Typography.Title level={3}>统一员工档案</Typography.Title><Typography.Text type="secondary">使用唯一工号维护生产、品检和返工岗位；同一员工可以同时拥有多个岗位。</Typography.Text></div><Button disabled={readOnly} type="primary" icon={<PlusOutlined />} onClick={() => setEmployeeForm({})}>新增员工</Button></div>
         {!!pendingIdentityQuery.data?.length && <Card size="small" style={{ marginBottom: 16 }} title={<span><WarningOutlined /> 历史生产姓名待确认</span>}><Typography.Paragraph type="secondary">系统没有猜测同名员工。请按工号确认；如果确实是不同的人，可保留为独立员工。</Typography.Paragraph><Table rowKey="id" size="small" pagination={false} dataSource={pendingIdentityQuery.data} columns={[{ title: '历史姓名', dataIndex: 'source_name' }, { title: '临时档案', render: (_, row) => `${row.temporary_employee.employee_no} · ${row.temporary_employee.name}` }, { title: '可能匹配', render: (_, row) => <Space wrap>{row.candidates.map((candidate) => <Button key={candidate.id} type="link" loading={resolveIdentityMutation.isPending} onClick={() => resolveIdentityMutation.mutate({ matchId: row.id, employeeId: candidate.id })}>{candidate.employee_no} · {candidate.name}</Button>)}<Button type="link" loading={resolveIdentityMutation.isPending} onClick={() => resolveIdentityMutation.mutate({ matchId: row.id, employeeId: row.temporary_employee.id })}>保留为独立员工</Button></Space> }]} /> </Card>}
-        {tableCard(filteredEmployees, employeeColumns, employeesQuery.isLoading, 'id', 850, '暂无员工档案')}
+        {tableCard(filteredEmployees, employeeColumns, employeesQuery.isLoading, 'id', 1095, '暂无员工档案')}
       </div>,
     },
   ]

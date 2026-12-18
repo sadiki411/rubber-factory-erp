@@ -9,6 +9,7 @@ import { PageTitle } from '../components/PageTitle'
 import { ProductSpecificationDrawer } from '../components/ProductSpecificationDrawer'
 import { MaterialLayoutSummary } from '../components/MaterialLayoutSummary'
 import { ProductStandardsPanel } from '../components/ProductStandardsPanel'
+import { inspectionModeLabels } from '../components/dispatchDefaults'
 import type { ProductSpecification } from '../types'
 import { useReadOnly } from '../access'
 
@@ -64,6 +65,7 @@ export function ProductSpecificationsPage() {
     { title: '客户产品编号', dataIndex: 'customer_product_no', fixed: 'left', width: 155, render: exactText },
     { title: '规格', dataIndex: 'specification', width: 180, render: exactText },
     { title: '材质 / 胶料', dataIndex: 'material', width: 140, render: exactText },
+    { title: '默认品检', key: 'inspection', width: 110, render: (_, row) => inspectionModeLabels[row.default_inspection_mode ?? 'UNSET'] },
     { title: '最新成品单重', key: 'unit_weight', width: 135, render: (_, row) => row.latest_unit_weight_g == null ? '-' : `${row.latest_unit_weight_g} g/件` },
     { title: '导入料长 / 料重', key: 'material', width: 190, render: (_, row) => <span>{exactText(row.material_length)}<br /><Typography.Text type="secondary">{exactText(row.cut_weight)}</Typography.Text></span> },
     { title: '实际切料长 / 料重', key: 'actual_material', width: 190, render: (_, row) => <span>{exactText(row.actual_material_length)}<br /><Typography.Text type="secondary">{exactText(row.actual_cut_weight)}</Typography.Text></span> },
@@ -111,6 +113,7 @@ export function ProductSpecificationsPage() {
                   <span><small>实际切料长 / 料重</small><b>{exactText(record.actual_material_length)} / {exactText(record.actual_cut_weight)}</b></span>
                   <span><small>导入料长 / 料重</small><b>{exactText(record.material_length)} / {exactText(record.cut_weight)}</b></span>
                   <span><small>模具资料</small><b>{moldDetailsText(record)}</b></span>
+                  <span><small>默认品检</small><b>{inspectionModeLabels[record.default_inspection_mode ?? 'UNSET']}</b></span>
                 </div>
                 <MaterialLayoutSummary record={record} />
                 {!readOnly && <Button block icon={<EditOutlined />} onClick={(event) => { event.stopPropagation(); openForm(record) }}>编辑资料</Button>}
@@ -120,13 +123,14 @@ export function ProductSpecificationsPage() {
         />
       ) : (
         <Card className="data-card" styles={{ body: { padding: 0 } }}>
-          <Table rowKey="id" loading={specificationsQuery.isLoading} dataSource={specificationsQuery.data || []} columns={columns} scroll={{ x: 2465 }} pagination={{ pageSize: 20, showSizeChanger: true, showTotal: (total) => `共 ${total} 条` }} />
+          <Table rowKey="id" loading={specificationsQuery.isLoading} dataSource={specificationsQuery.data || []} columns={columns} scroll={{ x: 2575 }} pagination={{ pageSize: 20, showSizeChanger: true, showTotal: (total) => `共 ${total} 条` }} />
         </Card>
       )}
 
       <Drawer className="product-specification-view-drawer" open={!!viewing} onClose={() => setViewing(undefined)} size={600} title={viewing ? `${productSpecificationTitle(viewing)} · 产品资料` : '产品资料'} extra={<Button disabled={readOnly} icon={<EditOutlined />} onClick={() => { openForm(viewing); setViewing(undefined) }}>编辑资料</Button>}>
         {viewing && <>
           {viewing.image && <Image src={viewing.image} alt="产品照片" width={160} />}
+          <Typography.Paragraph>默认品检方式 · {inspectionModeLabels[viewing.default_inspection_mode ?? 'UNSET']}</Typography.Paragraph>
           <ProductStandardsPanel productId={viewing.id} />
           <MaterialLayoutSummary record={viewing} />
           <Descriptions column={1} bordered size="small" items={[

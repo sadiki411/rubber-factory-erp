@@ -7,6 +7,7 @@ import { reworkQuantitiesValid, shipmentQuantitiesMatch, shipmentQuantityAllowed
 import type { QualityEmployee, QualityOrder, QualityProcessCard, QualityShipment, QualityShipmentBatch, ReturnRework } from '../types'
 import { QualityWeightShipmentDrawer } from './QualityWeightShipmentDrawer'
 import { WriteAccess } from './WriteAccess'
+import { shiftFields, shiftTimes } from './dispatchDefaults'
 
 // Keep this additive source field local while the import worker owns types.ts.
 function orderSourceSystem(order?: QualityOrder) {
@@ -226,15 +227,26 @@ function QualityEmployeeDrawerForm({ open, employee, onClose }: EmployeeDrawerPr
   useEffect(() => {
     if (!open) return
     form.resetFields()
-    form.setFieldsValue(employee || { role: 'INSPECTOR', is_active: true })
+    form.setFieldsValue({
+      ...(employee || { role: 'INSPECTOR', is_active: true }),
+      ...Object.fromEntries(shiftFields.map(([key]) => [key, employee?.[key]?.slice(0, 5) || ''])),
+    })
   }, [employee, form, open])
 
   const mutation = useMutation({
-    mutationFn: (values: Record<string, any>) => employee ? qualityApi.updateEmployee(employee.id, values) : qualityApi.createEmployee(values),
+    mutationFn: (values: Record<string, any>) => {
+      const payload = { ...values }
+      for (const [key] of shiftFields) {
+        if (values[key] === (employee?.[key]?.slice(0, 5) || '')) delete payload[key]
+        else payload[key] = values[key] || null
+      }
+      return employee ? qualityApi.updateEmployee(employee.id, payload) : qualityApi.createEmployee(payload)
+    },
     onSuccess: async () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['quality'] }),
         queryClient.invalidateQueries({ queryKey: ['analytics'] }),
+        queryClient.invalidateQueries({ queryKey: ['dispatch'] }),
       ])
       message.success(employee ? '员工档案已更新' : '员工档案已创建')
       onClose()
@@ -242,17 +254,34 @@ function QualityEmployeeDrawerForm({ open, employee, onClose }: EmployeeDrawerPr
     onError: (error: Error) => message.error(error.message),
   })
 
-  const submit = async () => mutation.mutate(await form.validateFields())
-
   return (
-    <Drawer open={open} onClose={onClose} size={520} title={employee ? `编辑员工 · ${employee.name}` : '新增员工档案'} footer={<Space className="drawer-footer-actions"><Button onClick={onClose}>取消</Button><Button type="primary" loading={mutation.isPending} onClick={() => void submit()}>保存</Button></Space>}>
-      <Form form={form} layout="vertical" requiredMark="optional">
+    <Drawer open={open} onClose={onClose} size={520} title={employee ? `编辑员工 · ${employee.name}` : '新增员工档案'} footer={<Space className="drawer-footer-actions"><Button onClick={onClose}>取消</Button><Button type="primary" loading={mutation.isPending} onClick={() => form.submit()}>保存</Button></Space>}>
+      <Form form={form} layout="vertical" requiredMark="optional" onFinish={values => mutation.mutate(values)}>
         <Form.Item name="employee_no" label="员工工号（选填）" extra={employee ? '已有员工的工号不能清空；可以修改为其他唯一编号。' : '不填写时由系统自动生成，保存后仍可编辑。'}><Input placeholder="可留空自动生成" /></Form.Item>
         <Form.Item name="name" label="姓名" rules={[{ required: true, whitespace: true, message: '请输入员工姓名' }]}><Input /></Form.Item>
         <Form.Item name="phone" label="手机号/联系电话"><Input placeholder="选填" /></Form.Item>
         <Form.Item name="team" label="班组"><Input placeholder="例如 品检一组" /></Form.Item>
         <Form.Item name="role" label="品检/返工岗位" rules={[{ required: true }]}><Select options={[{ value: 'PRODUCTION', label: '仅前端生产' }, { value: 'INSPECTOR', label: '品检员' }, { value: 'REWORKER', label: '返工员' }, { value: 'BOTH', label: '品检兼返工' }]} /></Form.Item>
         <Form.Item name="production_enabled" label="前端生产岗位" valuePropName="checked" extra="一个人可以同时拥有生产、品检或返工岗位；勾选后会出现在生产手工账员工选择中。"><Switch checkedChildren="可参与生产" unCheckedChildren="不参与生产" /></Form.Item>
+        <div className="business-form-section">后道固定作息</div>
+        <p>按北京时间计时。留空按 07:30–19:30 上班，12:00–13:00 午休。只影响新派工。</p>
+        <Row gutter={12}>
+          {shiftFields.map(([field, label]) => (
+            <Col span={12} key={field}>
+              <Form.Item name={field} label={label}
+                dependencies={field === 'lunch_end_time' ? ['work_start_time', 'work_end_time', 'lunch_start_time'] : undefined}
+                rules={field === 'lunch_end_time' ? [{ validator: async () => {
+                  const [start, end, lunch, resume] = shiftTimes(form.getFieldsValue())
+                  if (start >= end) throw new Error('下班须晚于当天上班时间')
+                  if (start > lunch || lunch >= resume || resume > end || (start === lunch && resume === end)) {
+                    throw new Error('请核对班次内的午休起止时间')
+                  }
+                } }] : undefined}>
+                <Input type="time" allowClear />
+              </Form.Item>
+            </Col>
+          ))}
+        </Row>
         <Form.Item name="is_active" label="状态" valuePropName="checked"><Switch checkedChildren="启用" unCheckedChildren="停用" /></Form.Item>
         <Form.Item name="notes" label="备注"><Input.TextArea rows={3} maxLength={500} showCount /></Form.Item>
       </Form>

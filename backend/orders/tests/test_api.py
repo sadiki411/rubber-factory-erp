@@ -34,6 +34,28 @@ class BusinessApiTests(APITestCase):
         self.user = get_user_model().objects.create_user(username="business-api", password="test")
         self.client.force_authenticate(self.user)
 
+    def test_dispatch_mode_is_a_product_default_not_a_standard_revision(self):
+        from flowcards.models import StandardRevision
+
+        product = ProductSpecification.objects.create(specification="派工测试")
+        revision = StandardRevision.objects.create(
+            product=product, version=1, status="ACTIVE", whole_mold="REQUIRED",
+            source="合成测试", request_key="synthetic-mode", created_by=self.user,
+            snapshot={"criteria": []},
+        )
+        url = f"/api/orders/product-specifications/{product.pk}/"
+        self.assertEqual(self.client.get(url).json()["default_inspection_mode"], "UNSET")
+        for mode in ("MANUAL", "MACHINE"):
+            saved = self.client.patch(url, {"default_inspection_mode": mode}, format="json")
+            self.assertEqual(saved.status_code, 200, saved.content)
+            self.assertEqual(saved.json()["default_inspection_mode"], mode)
+        self.assertEqual(self.client.patch(url, {"default_inspection_mode": "INVALID"}, format="json").status_code, 400)
+        product.refresh_from_db()
+        self.assertEqual(product.default_inspection_mode, "MACHINE")
+        self.assertEqual(StandardRevision.objects.get(product=product).pk, revision.pk)
+        revision.refresh_from_db()
+        self.assertEqual((revision.status, revision.whole_mold, revision.snapshot), ("ACTIVE", "REQUIRED", {"criteria": []}))
+
     def test_product_specification_crud_is_audited_and_cannot_be_deleted(self):
         mold_model = MoldModel.objects.create(
             code="API-MOLD-MODEL-001",

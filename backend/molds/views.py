@@ -26,7 +26,7 @@ from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView, exception_handler as drf_exception_handler
 
-from erp.permissions import can_manage_business, is_read_only_user
+from erp.permissions import can_manage_business, is_dispatch_tablet, is_read_only_user
 from erp.pagination import PublicLocationHistoryPagination
 
 from .imports import commit_batch, create_standard_template, preview_workbook
@@ -109,6 +109,7 @@ def _user_payload(user):
         "username": user.get_username(),
         "display_name": user.get_full_name() or user.get_username(),
         "read_only": is_read_only_user(user),
+        "dispatch_only": is_dispatch_tablet(user),
         "can_manage_business": can_manage_business(user),
     }
 
@@ -153,6 +154,9 @@ class LoginView(APIView):
             return Response({"detail": "该账号已停用。"}, status=status.HTTP_403_FORBIDDEN)
 
         auth_login(request._request, user)
+        if is_dispatch_tablet(user):
+            request.session["dispatch_only"] = True
+            request.session.set_expiry(90 * 24 * 3600)
         return Response({"authenticated": True, "user": _user_payload(user)})
 
 

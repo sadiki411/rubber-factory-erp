@@ -15,13 +15,14 @@ const STAGES = [{value:'MOLDING_HARDNESS',label:'成型后硬度'}, {value:'BAKE
 const STANDARD_TABS = [{key:'quality',label:'硬度与尺寸'}, {key:'process',label:'工艺与二烤'}, {key:'source',label:'来源与适用范围'}, {key:'route',label:'打印项目'}, {key:'import',label:'导入客户标准'}]
 const emptyCriterion = (name:string, stage:string) => ({name,stage,lower:'',upper:'',unit:'',method:'',limit_mode:'RANGE',requirement_state:'NOT_PROVIDED',follow_package:true,critical:true,upper_inclusive:true,lower_inclusive:true})
 
-export function ProductStandardEditor({data,open,close,changed,initialTab='quality',adopt,onActivated}: {data:PreparationContext;open:boolean;close:()=>void;changed:()=>void;initialTab?:string;adopt?:CustomerInspection;onActivated?:(row:PreparationStandard)=>void}) {
+export function ProductStandardEditor({data,open,close,changed,initialTab='quality',initialVersionId,adopt,onActivated}: {data:PreparationContext;open:boolean;close:()=>void;changed:()=>void;initialTab?:string;initialVersionId?:number|null;adopt?:CustomerInspection;onActivated?:(row:PreparationStandard)=>void}) {
   const adoptionScope = !data.run_id && data.order_ids.length > 1 ? '本批' : '本单'
   const bases = adopt ? data.standards.filter(s=>(!s.customer_key||s.customer_key===adopt.customer_code)&&
     (!s.applicable_order_id||s.applicable_order_id===adopt.order_id)&&
     (!s.snapshot.applicability?.customer_product_no||s.snapshot.applicability.customer_product_no===adopt.project_no)) : data.standards
   const alreadyAdopted = adopt && bases.find(s=>s.status==='ACTIVE'&&s.applicable_order_id===adopt.order_id&&s.snapshot.customer_reference?.key===adopt.adoption_key)
-  const initial = alreadyAdopted || bases.find(s=>s.id===data.auto_standard_id) || bases.find(s=>s.status==='ACTIVE'&&!s.applicable_order_id) || bases[0]
+  const initial = initialVersionId!==undefined ? bases.find(s=>s.id===initialVersionId)
+    : alreadyAdopted || bases.find(s=>s.id===data.auto_standard_id) || bases.find(s=>s.status==='ACTIVE'&&!s.applicable_order_id) || bases[0]
   const valuesFor = (s?:PreparationStandard) => ({customer_key:s?.customer_key??data.orders[0]?.customer_code??data.orders[0]?.customer??'',source_kind:s?.source_kind||'FACTORY_PROCESS',source:s?.source||'',scope:s?.scope||'',applicable_order_id:s?.applicable_order_id,
     whole_mold:s?.whole_mold||'UNKNOWN',applicability:s?.snapshot.applicability||{},appearance_ids:(s?.snapshot.appearance||data.appearance.slice(0,4)).map(a=>a.id),
     route:s?.snapshot.route||{confirmed:false,molding:true,patrol:true,deburr:true,inspection:true},packaging:s?.snapshot.packaging||{molds_per_card:100},
@@ -104,7 +105,8 @@ export function ProductStandardEditor({data,open,close,changed,initialTab='quali
       const route = bake.state==='NOT_APPLICABLE' ? {...values.route,bake:false,baked_hardness:false} : {...values.route,bake:bake.state==='APPLICABLE'||values.route?.bake===true,baked_hardness:requiresBakedHardness}
       if(activate&&adopt&&values.whole_mold==='UNKNOWN') {setTab('route');throw new Error('制卡需要知道是否整模检查，请在「打印项目」选一下。')}
       if(activate) route.confirmed=true
-      const body = {...values,bake,route,packaging:{...values.packaging,simple_entry:true},process_parameters:parameters,criteria,dimension_count:criteria.filter((c:{stage:string;follow_package:boolean;limit_mode:string})=>c.stage==='DIMENSION'&&c.follow_package&&c.limit_mode!=='NONE').length,product_id:data.product.id,mold_id:data.mold_id}
+      const moldId = !data.run_id && !data.order_ids.length ? current?.mold_id ?? data.mold_id : data.mold_id
+      const body = {...values,bake,route,packaging:{...values.packaging,simple_entry:true},process_parameters:parameters,criteria,dimension_count:criteria.filter((c:{stage:string;follow_package:boolean;limit_mode:string})=>c.stage==='DIMENSION'&&c.follow_package&&c.limit_mode!=='NONE').length,product_id:data.product.id,mold_id:moldId}
       const slot=`product-standard:${data.product.id}`
       const result = saved && saved.snapshot?.route?.confirmed===route.confirmed ? saved : await flowApi.saveStandard({...body,request_key:flowRequestKey(slot,body)})
       setSaved(result);finishFlowRequest(slot);changed()
@@ -183,7 +185,7 @@ export function ProductStandardEditor({data,open,close,changed,initialTab='quali
           </details>}
         </>},
         {key:'route',label:'打印项目',children:<>
-          <Form.Item name="whole_mold" label="整模工序"><Radio.Group options={[{value:'REQUIRED',label:'需要整模'},{value:'NOT_REQUIRED',label:'不需整模'}]} /></Form.Item>
+          <Form.Item name="whole_mold" label="整模工序"><Radio.Group options={[{value:'REQUIRED',label:'需要整模'},{value:'NOT_REQUIRED',label:'不需整模'},{value:'UNKNOWN',label:'待确认'}]} /></Form.Item>
           <Space wrap>{[['molding','成型实测'],['patrol','巡检'],['deburr','毛边'],['inspection','品检']].map(([k,l])=><Form.Item key={k} name={['route',k]} valuePropName="checked"><Checkbox>{l}</Checkbox></Form.Item>)}</Space>
           <div className="flow-form-grid"><Form.Item name={['packaging','molds_per_card']} label="每包模数"><InputNumber min={1} precision={0} /></Form.Item><Form.Item name={['packaging','patrol_every_molds']} label="每隔多少模巡检（选填）"><InputNumber min={1} precision={0} /></Form.Item></div>
           <FlowAppearancePicker items={data.appearance} inherited={data.standards.find(s=>s.id===versionId)?.snapshot.appearance}

@@ -32,6 +32,7 @@ INSTALLED_APPS = [
     "inventory.apps.InventoryConfig",
     "analytics.apps.AnalyticsConfig",
     "flowcards.apps.FlowcardsConfig",
+    "dispatch",
 ]
 
 MIDDLEWARE = [
@@ -40,6 +41,7 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "erp.permissions.TabletBoundary",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]

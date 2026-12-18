@@ -29,6 +29,7 @@ const menuItems = [
   { key: '/orders', icon: <OrderedListOutlined />, label: '订单管理' },
   { key: '/production', icon: <ScheduleOutlined />, label: '前端生产' },
   { key: '/quality', icon: <SafetyCertificateOutlined />, label: '品检出货' },
+  { key: '/dispatch', icon: <ScheduleOutlined />, label: '后道派工' },
   { key: '/analytics', icon: <BarChartOutlined />, label: '数据分析' },
   { key: '/molds', icon: <ToolOutlined />, label: '模具台账' },
   { key: '/racks', icon: <AppstoreOutlined />, label: '货架总览' },
@@ -62,7 +63,7 @@ export function AppShell({ user, onLogout }: Props) {
       items={[
         { type: 'group', label: '工作台', children: menuItems.filter((item) => ['/', '/operations', '/mold-search'].includes(item.key)) },
         { type: 'group', label: '订单与生产', children: menuItems.filter((item) => ['/orders', '/production'].includes(item.key)) },
-        { type: 'group', label: '品检与出货', children: menuItems.filter((item) => item.key === '/quality') },
+        { type: 'group', label: '品检与出货', children: menuItems.filter((item) => item.key === '/quality' || (canViewAnalytics && item.key === '/dispatch')) },
         { type: 'group', label: '库存与模具', children: menuItems.filter((item) => ['/inventory', '/molds', '/racks'].includes(item.key)) },
         { type: 'group', label: canViewAnalytics ? '资料与分析' : '资料', children: menuItems.filter((item) => item.key === '/product-specifications' || (canViewAnalytics && item.key === '/analytics')) },
         { type: 'group', label: '设置', children: menuItems.filter((item) => ['/rack-config', '/imports'].includes(item.key)) },

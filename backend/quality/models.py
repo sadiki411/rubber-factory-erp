@@ -1,5 +1,6 @@
 import uuid
 import unicodedata
+from datetime import time
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.conf import settings
@@ -58,6 +59,10 @@ class QualityEmployee(TimeStampedModel):
     team = models.CharField("班组", max_length=100, blank=True)
     role = models.CharField("岗位", max_length=20, choices=Role.choices)
     production_enabled = models.BooleanField("可参与前端生产", default=False)
+    work_start_time = models.TimeField("后道上班时间", null=True, blank=True)
+    work_end_time = models.TimeField("后道下班时间", null=True, blank=True)
+    lunch_start_time = models.TimeField("后道午休开始", null=True, blank=True)
+    lunch_end_time = models.TimeField("后道午休结束", null=True, blank=True)
     is_active = models.BooleanField("在职/启用", default=True)
     notes = models.TextField("备注", blank=True)
     # Only employees claimed or created through ``quick-resolve`` receive a
@@ -94,6 +99,13 @@ class QualityEmployee(TimeStampedModel):
         normalized = unicodedata.normalize("NFKC", str(value or ""))
         return " ".join(normalized.split()).casefold()
 
+    def work_schedule(self):
+        """Local dispatch hours. An unconfigured profile stays unchanged in storage."""
+        return (
+            self.work_start_time or time(7, 30), self.work_end_time or time(19, 30),
+            self.lunch_start_time or time(12), self.lunch_end_time or time(13),
+        )
+
     def clean(self):
         self.employee_no = str(self.employee_no or "").strip().upper()
         self.name = str(self.name or "").strip()
@@ -105,6 +117,13 @@ class QualityEmployee(TimeStampedModel):
             raise ValidationError({"employee_no": "员工编号不能为空。"})
         if not self.name:
             raise ValidationError({"name": "员工姓名不能为空。"})
+        start, end, lunch, resume = self.work_schedule()
+        # full_clean can still reach clean() with an invalid time string.
+        if all(isinstance(value, time) for value in (start, end, lunch, resume)):
+            if end <= start:
+                raise ValidationError({"work_end_time": "下班时间须晚于当天上班时间。"})
+            if not start <= lunch < resume <= end or (start, end) == (lunch, resume):
+                raise ValidationError({"lunch_end_time": "请将午休起止时间设在当天班次内，并保留有效工作时间。"})
 
     def save(self, *args, **kwargs):
         skip_unique_validation = kwargs.pop("_skip_unique_validation", False)

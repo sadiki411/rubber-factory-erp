@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ProductStandardEditor } from './ProductStandardEditor'
 import { ProductStandardsPanel } from './ProductStandardsPanel'
 import { flowApi, flowLimitText, type PreparationContext } from '../flowcards'
-import type { CustomerInspection } from '../customerInspection'
+import { customerInspectionApi, type CustomerInspection } from '../customerInspection'
 
 vi.mock('../flowcards',async original=>({...await original<typeof import('../flowcards')>(),flowApi:{saveStandard:vi.fn(),activateStandard:vi.fn(),context:vi.fn(),importStandards:vi.fn()}}))
 Object.defineProperty(window,'matchMedia',{writable:true,value:vi.fn().mockImplementation((media:string)=>({matches:false,media,addListener:vi.fn(),removeListener:vi.fn(),addEventListener:vi.fn(),removeEventListener:vi.fn()}))})
@@ -39,6 +39,27 @@ describe('product-owned standard entry',()=>{
     mount(<ProductStandardsPanel productId={7} />)
     expect(await screen.findByText('标准读取失败，不代表没有标准')).toBeInTheDocument()
     expect(screen.queryByText(/尚无已确认产品标准/)).not.toBeInTheDocument()
+  })
+  it('opens the exact whole-mold revision and preserves its customer and mold scope',async()=>{
+    const customer = vi.spyOn(customerInspectionApi, 'product').mockResolvedValue({ results: [] })
+    const version = { status: 'ACTIVE', whole_mold: 'NOT_REQUIRED', source: '合成标准', snapshot: { criteria: [] } }
+    vi.mocked(flowApi.context).mockResolvedValue({
+      ...context,
+      standards: [
+        { ...version, id: 12, version: 2 },
+        { ...version, id: 11, version: 1, customer_key: 'SYN', mold_id: 73, whole_mold: 'REQUIRED' },
+      ],
+    } as unknown as PreparationContext)
+    mount(<ProductStandardsPanel productId={7} />)
+    fireEvent.click(await screen.findByRole('button', { name: '维护 v1 整模要求' }))
+    expect(screen.getByRole('radio', { name: '需要整模' })).toBeChecked()
+    fireEvent.click(screen.getByRole('radio', { name: '不需整模' }))
+    fireEvent.click(screen.getByRole('button', { name: '保存并生效' }))
+    await waitFor(() => expect(flowApi.activateStandard).toHaveBeenCalledWith(8))
+    expect(vi.mocked(flowApi.saveStandard).mock.calls[0][0]).toMatchObject({
+      product_id: 7, whole_mold: 'NOT_REQUIRED', customer_key: 'SYN', mold_id: 73,
+    })
+    customer.mockRestore()
   })
   it('retains lower-only strictness and suppresses save for non-maintainer',()=>{
     expect(flowLimitText({limit_mode:'LOWER',lower:'2.95',unit:'mm',lower_inclusive:false})).toBe('> 2.95 mm')

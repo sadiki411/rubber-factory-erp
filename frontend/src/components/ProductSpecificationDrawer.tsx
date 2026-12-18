@@ -1,4 +1,4 @@
-import { Alert, App, Button, Col, Drawer, Form, Input, Row, Select, Space, Switch, Typography, Upload } from 'antd'
+import { Alert, App, Button, Col, Drawer, Form, Input, Radio, Row, Select, Space, Switch, Typography, Upload } from 'antd'
 import { PlusOutlined } from '@ant-design/icons'
 import type { UploadFile } from 'antd'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react'
 import { masterApi, productSpecificationApi, toList } from '../api/client'
 import type { MoldModel, ProductSpecification } from '../types'
 import { ProductStandardsPanel } from './ProductStandardsPanel'
+import { inspectionModeLabels } from './dispatchDefaults'
 
 interface Props {
   open: boolean
@@ -37,8 +38,9 @@ function ProductSpecificationDrawerForm({ open, specification, onClose, material
     form.resetFields()
     form.setFieldsValue(specification ? {
       ...specification,
+      default_inspection_mode: specification.default_inspection_mode ?? 'UNSET',
       mold_model_id: specification.mold_model_id ?? specification.mold_model?.id,
-    } : { is_active: true })
+    } : { is_active: true, default_inspection_mode: 'UNSET' })
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setFiles(specification?.image ? [{ uid: '-1', name: '产品照片', status: 'done', url: specification.image }] : [])
   }, [form, open, specification])
@@ -76,6 +78,7 @@ function ProductSpecificationDrawerForm({ open, specification, onClose, material
         queryClient.invalidateQueries({ queryKey: ['product-specifications'] }),
         queryClient.invalidateQueries({ queryKey: ['orders'] }),
         queryClient.invalidateQueries({ queryKey: ['production'] }),
+        queryClient.invalidateQueries({ queryKey: ['dispatch'] }),
       ])
       message.success(specification ? '产品规格资料已更新' : '产品规格资料已创建')
       onClose()
@@ -127,6 +130,10 @@ function ProductSpecificationDrawerForm({ open, specification, onClose, material
           <Col xs={24} sm={12}><Form.Item name="specification" label="规格"><Input /></Form.Item></Col>
           <Col xs={24} sm={12}><Form.Item name="material" label="材质 / 胶料"><Input /></Form.Item></Col>
         </Row>
+        <Form.Item name="default_inspection_mode" label="默认品检方式" extra="用于后道派工，现场可改分流。整模要求在产品标准内维护。">
+          <Radio.Group optionType="button" buttonStyle="solid" size="large"
+            options={Object.entries(inspectionModeLabels).map(([value, label]) => ({ value, label }))} />
+        </Form.Item>
         <Form.Item label="产品照片" extra="可选，支持 JPG、PNG、WEBP；用于记录产品外观，导入订单资料不会覆盖。">
           <Upload
             listType="picture-card"

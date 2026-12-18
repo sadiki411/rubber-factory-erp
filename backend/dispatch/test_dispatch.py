@@ -1,0 +1,275 @@
+import secrets
+import uuid
+from datetime import datetime, time
+from unittest.mock import patch
+
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
+from rest_framework.test import APITestCase
+
+from erp.permissions import BUSINESS_MANAGER_GROUP_NAME, READ_ONLY_GROUP_NAME, TABLET_GROUP_NAME
+from flowcards.models import StandardRevision
+from inventory.models import InventoryTransaction
+from quality.models import QualityReworkCase, QualityReturnAllocation
+from quality.services import delivered_quantities_by_order
+from .models import BEIJING, DispatchEvent, DispatchRequest, SourceState, WorkLog
+from .test_sources import DispatchFixtures
+
+URL = "/api/dispatch/"
+
+
+def at(hour, minute=0, day=18):
+    return datetime(2026, 12, day, hour, minute, tzinfo=BEIJING)
+
+
+class DispatchTests(DispatchFixtures, APITestCase):
+    def setUp(self):
+        self.tablet = get_user_model().objects.create_user("synthetic-dispatch-tablet")
+        self.tablet.groups.add(Group.objects.get_or_create(name=TABLET_GROUP_NAME)[0])
+        self.user.groups.add(Group.objects.get_or_create(name=BUSINESS_MANAGER_GROUP_NAME)[0])
+        self.client.force_login(self.tablet)
+        self.a = self.order("TEST-A")
+        self.c = self.order("TEST-C", "艾斯霖")
+        self.ak, self.ck = f"order:{self.a.pk}", f"order:{self.c.pk}"
+
+    def standard(self, mold="REQUIRED"):
+        StandardRevision.objects.create(product=self.product, version=1, status="ACTIVE",
+                                        customer_key="翔邦", whole_mold=mold,
+                                        created_by=self.user, request_key="dispatch-test")
+
+    def get_board(self, now=at(14)):
+        with patch("dispatch.board.timezone.now", return_value=now):
+            result = self.client.get(URL)
+        self.assertEqual(result.status_code, 200, result.content)
+        return result.json()
+
+    def cmd(self, action, when=at(8), expected=200, **details):
+        data = {"action": action, "request_id": str(uuid.uuid4()), "version": 0, **details}
+        with patch("dispatch.services.timezone.now", return_value=when):
+            result = self.client.post(URL, data, format="json")
+        self.assertEqual(result.status_code, expected, result.content)
+        return result.json()
+
+    def route(self, key, stage="MANUAL", **params):
+        return self.cmd("route", source_key=key, stage=stage, **params)
+
+    def start(self, key, when=at(8), **params):
+        return self.cmd("start", when, **{
+            "source_key": key, "employee_id": self.worker.pk, "process": "CHECK", **params,
+        }).get("log_id")
+
+    def record(self, action, log_id, when=at(9), **params):
+        return self.cmd(action, when, **{
+            "log_id": log_id, "version": WorkLog.objects.get(pk=log_id).version, **params,
+        })
+
+    def test_whole_routing_machine_transfer_and_reopen(self):
+        self.standard()
+        self.assertEqual(next(r for r in self.get_board()["sources"] if r["key"] == self.ak)["stage"], "WHOLE")
+        self.route(self.ak, "MACHINE", expected=400)
+        whole = self.start(self.ak, process="WHOLE")
+        self.assertEqual(self.record("finish", whole)["stage"], "CHOOSE")
+        self.route(self.ak, "MACHINE", version=1, when=at(9))
+        self.start(self.ak, version=2, when=at(10), process="MACHINE", expected=403)
+        self.client.force_login(self.user)
+        machine = self.start(self.ak, at(10), version=2, process="MACHINE", employee_id=None)
+        self.assertEqual(self.get_board()["logs"][0]["process"], "MACHINE")
+        self.client.force_login(self.tablet)
+        self.assertNotIn(machine, [r["id"] for r in self.get_board()["logs"]])
+        self.record("void", machine, at(11), expected=403)
+        self.route(self.ak, "MANUAL", version=2, when=at(11), expected=403)
+        self.client.force_login(self.user)
+        self.route(self.ak, "MANUAL", version=2, when=at(11))
+        self.assertEqual(WorkLog.objects.get(pk=machine).effective_seconds, 3600)
+        self.assertEqual(self.get_board()["logs"][0]["source"]["stage"], "MANUAL")
+        self.route(self.ak, "MACHINE", version=2, expected=409)
+        check = self.start(self.ak, at(11), version=3)
+        self.assertEqual(self.record("finish", check, at(14))["stage"], "DONE")
+        reopened = self.record("reopen", check, at(15))
+        self.assertEqual(reopened["stage"], "MANUAL")
+        self.assertEqual(WorkLog.objects.get(pk=check).effective_seconds, 7200)
+        self.assertNotEqual(reopened["log_id"], check)
+
+    def test_machine_switch_and_pause_independent_of_lunch(self):
+        self.client.force_login(self.user)
+        self.route(self.ak, "MACHINE")
+        self.route(self.ck, "MACHINE")
+        first = self.start(self.ak, at(11), process="MACHINE", employee_id=None, version=1)
+        second = self.start(self.ck, at(14), process="MACHINE", employee_id=None, version=1)
+        self.assertEqual(WorkLog.objects.get(pk=first).effective_seconds, 10800)
+        self.record("pause", second, at(15))
+        third = self.record("resume", second, at(16))["log_id"]
+        self.record("finish", third, at(17))
+        self.assertEqual(self.client.get(URL+"report/").json()["machine"][0]["total_seconds"], 7200)
+        self.assertFalse(WorkLog.objects.filter(status="ACTIVE").exists())
+
+    def test_switch_lunch_cutoff_and_manual_overtime_use_frozen_schedule(self):
+        self.other.work_start_time, self.other.work_end_time = time(8), time(18)
+        self.other.save()
+        self.route(self.ak)
+        self.route(self.ck)
+        first = self.start(self.ak, at(7), version=1)
+        short = self.start(self.ak, at(7), version=1, employee_id=self.other.pk)
+        second = self.start(self.ck, at(12, 30), version=1)
+        self.assertEqual(WorkLog.objects.get(pk=first).effective_seconds, 16200)
+        self.other.work_end_time = time(19)
+        self.other.save()
+        with CaptureQueriesContext(connection) as sql:
+            rows = {r["id"]: r for r in self.get_board(at(9, day=19))["logs"]}
+        self.assertFalse(any(q["sql"].startswith(("INSERT", "UPDATE", "DELETE")) for q in sql))
+        self.assertEqual(rows[short]["effective_seconds"], 9 * 3600)
+        self.assertEqual(rows[second]["effective_seconds"], 23400)
+        self.assertTrue(rows[short]["auto_paused"])
+        self.assertEqual(rows[short]["status"], "PAUSED")
+        self.record("edit", short, at(9, day=19), employee_id=self.other.pk, process="CHECK",
+                    source_key=self.ak, started_at=at(7), ended_at=at(20), overtime=True)
+        self.assertEqual(WorkLog.objects.get(pk=short).effective_seconds, 11 * 3600)
+        self.record("edit", short, at(9, day=19), employee_id=self.other.pk, process="CHECK",
+                    source_key=self.ak, started_at=at(7), ended_at=at(2, day=19), overtime=True, expected=400)
+        self.assertEqual(WorkLog.objects.get(pk=short).effective_seconds, 11 * 3600)
+
+    def test_shared_inspection_and_replayed_request_never_double_count(self):
+        self.route(self.ck)
+        request_id = str(uuid.uuid4())
+        first = self.start(self.ck, version=1, request_id=request_id)
+        self.assertEqual(self.start(self.ck, version=1, request_id=request_id), first)
+        self.start(self.ck, version=1, employee_id=self.other.pk, request_id=request_id, expected=409)
+        self.start(self.ck, version=1, expected=400)
+        self.assertEqual(WorkLog.objects.count(), 1)
+        other = self.start(self.ck, version=1, employee_id=self.other.pk)
+        self.assertEqual(self.record("finish", first)["stage"], "MANUAL")
+        self.assertEqual(self.record("finish", other)["stage"], "DONE")
+        self.assertEqual(WorkLog.objects.count(), 2)
+        self.assertEqual(DispatchRequest.objects.count(), 5)
+
+    def test_return_skip_restore_temporary_then_link_preserves_original_balances(self):
+        temporary = self.start(f"product:{self.product.pk}:A", process="REWORK", temporary=True)
+        self.record("finish", temporary, at(10))
+        self.assertFalse(QualityReworkCase.objects.exists())
+        case = self.return_case(self.weighted(self.a, self.order("TEST-SECOND")))
+        key = f"return:{case.pk}:{self.a.pk}"
+
+        def business():
+            return [list(QualityReworkCase.objects.values()), list(QualityReturnAllocation.objects.values()),
+                    list(InventoryTransaction.objects.values()), delivered_quantities_by_order([self.a.pk])]
+        before = business()
+        self.route(key, "SKIP", when=at(11))
+        self.assertEqual(SourceState.objects.get(key=key).stage, "SKIP")
+        self.route(key, "RESET", version=1, when=at(11))
+        self.assertEqual(SourceState.objects.get(key=key).stage, "MANUAL")
+        self.record("edit", temporary, at(11), employee_id=self.worker.pk, source_key=key,
+                    process="REWORK", started_at=at(8), ended_at=at(10))
+        linked = WorkLog.objects.get(pk=temporary)
+        self.assertEqual((linked.return_case, linked.order, linked.temporary), (case, self.a, False))
+        self.assertEqual(before, business())
+        c_case = self.piece_return(self.ship(self.c))
+        self.route(f"piece:{c_case.pk}:{self.c.pk}", "SKIP", expected=400)
+
+    def test_edit_recalculate_void_restore_audit_and_separate_sources(self):
+        self.route(self.ak)
+        log = self.start(self.ak, version=1)
+        self.record("finish", log)
+        self.record("edit", log, at(14), employee_id=self.other.pk, source_key=self.ck,
+                    process="TRIM", started_at=at(10), ended_at=at(14), notes="合成更正")
+        self.assertEqual(self.get_board()["logs"][0]["effective_seconds"], 10800)
+        event = DispatchEvent.objects.get(action="edit")
+        self.assertEqual((event.before["employee_id"], event.after["employee_id"]), (self.worker.pk, self.other.pk))
+        self.assertEqual((event.before["order_id"], event.after["order_id"]), (self.a.pk, self.c.pk))
+        self.record("void", log, at(15))
+        self.assertEqual(self.get_board()["logs"], [])
+        self.record("restore", log, at(16), expected=403)
+        self.client.force_login(self.user)
+        self.assertFalse(self.client.get(URL+"report/").json()["orders"])
+        self.record("restore", log, at(16))
+        self.assertEqual(self.client.get(URL+"report/").json()["orders"][0]["total_seconds"], 10800)
+        self.assertTrue(self.client.get(URL+"audit/").json()["events"])
+
+    def test_undo_wrong_switch_and_protect_corrected_intervals(self):
+        self.route(self.ak)
+        self.route(self.ck)
+        first = self.start(self.ak, version=1)
+        wrong = self.start(self.ck, at(9), version=1)
+        self.record("void", wrong, at(9, 1))
+        self.assertEqual(WorkLog.objects.get(pk=first).status, "ACTIVE")
+        self.record("pause", first, at(10))
+        second = self.start(self.ck, at(10), version=1)
+        self.record("edit", second, at(11), employee_id=self.worker.pk, process="CHECK", source_key=self.ck,
+                    started_at=at(9), ended_at=at(11), expected=409)
+        self.assertEqual(WorkLog.objects.get(pk=second).started_at, at(10))
+
+    def test_void_and_restore_exact_switch_rebalances_without_overlap(self):
+        self.route(self.ak)
+        self.route(self.ck)
+        first = self.start(self.ak, version=1)
+        second = self.start(self.ck, at(9), version=1)
+        self.record("void", second, at(9, 10))
+        self.client.force_login(self.user)
+        self.record("restore", second, at(9, 20))
+        self.assertEqual(WorkLog.objects.get(pk=first).effective_seconds, 3600)
+        self.assertEqual(WorkLog.objects.get(pk=second).effective_seconds, 600)
+        self.assertTrue(DispatchEvent.objects.filter(action="restore_switch", log_id=first).exists())
+
+    def test_void_required_whole_after_route_reinstates_gate(self):
+        self.standard()
+        whole = self.start(self.ak, process="WHOLE")
+        self.record("finish", whole)
+        self.route(self.ak, "MANUAL", version=1, when=at(9))
+        follow = self.start(self.ak, at(10), version=2)
+        self.assertEqual(self.record("void", whole, at(11))["stage"], "WHOLE")
+        self.assertEqual(WorkLog.objects.get(pk=follow).status, "PAUSED")
+        self.start(self.ak, at(11), version=3, expected=400)
+        self.route(self.ak, "DONE", version=3, when=at(11), expected=400)
+
+    def test_cancelled_source_clock_can_still_be_stopped_and_reassigned(self):
+        self.route(self.ak)
+        log = self.start(self.ak, version=1)
+        self.a.status = "CANCELLED"
+        self.a.save(update_fields=["status"])
+        self.assertTrue(self.get_board()["logs"][0]["source"]["archived"])
+        self.record("pause", log)
+        self.record("resume", log, at(10), expected=400)
+        self.record("edit", log, at(11), employee_id=self.worker.pk, source_key=self.ck,
+                    process="CHECK", started_at=at(8), ended_at=at(9))
+        self.assertEqual(WorkLog.objects.get(pk=log).order_id, self.c.pk)
+
+    def test_tablet_session_and_manager_conflict_read_only_precedence(self):
+        self.tablet.groups.add(Group.objects.get_or_create(name=BUSINESS_MANAGER_GROUP_NAME)[0])
+        payload = self.client.get("/api/auth/session/").json()["user"]
+        self.assertTrue(payload["dispatch_only"])
+        self.assertFalse(payload["can_manage_business"])
+        for path in ("/api/analytics/", "/api/analytics/dashboard/", "/api/analytics/quality-employee-details/",
+                     "/api/analytics/financial-entries/", "/api/production/performance/monthly/",
+                     "/api/production/runs/", "/api/quality/summary/",
+                     "/api/orders/orders/", "/api/inventory/locations/", URL+"audit/", URL+"report/",
+                     "/api/schema/", "/admin/"):
+            with self.subTest(path=path):
+                self.assertEqual(self.client.get(path).status_code, 403)
+        for path in ("/api/quality/shipments/", "/api/quality/rework-cases/", "/api/inventory/outbounds/",
+                     "/api/orders/orders/", "/api/production/runs/", "/api/quality/shipment-batches/"):
+            self.assertEqual(self.client.post(path, {}, format="json").status_code, 403, path)
+        self.tablet.groups.add(Group.objects.get_or_create(name=READ_ONLY_GROUP_NAME)[0])
+        self.route(self.ak, expected=403)
+        self.assertFalse(DispatchEvent.objects.exists())
+        self.assertNotIn("phone", self.get_board()["employees"][0])
+
+    def test_real_login_long_lived_session_cannot_turn_into_general_session(self):
+        self.client.logout()
+        password = secrets.token_urlsafe(32)
+        self.tablet.set_password(password)
+        self.tablet.save()
+        response = self.client.post("/api/auth/login/", {"username": self.tablet.username, "password": password})
+        self.assertEqual(response.status_code, 200)
+        self.assertGreater(self.client.session.get_expiry_age(), 80 * 86400)
+        self.tablet.groups.clear()
+        self.assertEqual(self.client.get("/api/orders/orders/").status_code, 403)
+        self.assertFalse(self.client.get("/api/auth/session/").json()["authenticated"])
+
+    def test_out_of_scope_and_forged_sources_cannot_create_dispatch(self):
+        b = self.order("TEST-B", source="华橡")
+        self.start(f"order:{b.pk}", process="REWORK", temporary=True, expected=400)
+        self.assertFalse(WorkLog.objects.exists())
+        self.assertNotIn(b.order_no, str(self.get_board()))
+        self.client.force_login(get_user_model().objects.create_user("synthetic-general"))
+        self.assertEqual(self.client.get(URL).status_code, 403)

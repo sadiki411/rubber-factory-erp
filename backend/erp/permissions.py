@@ -1,9 +1,12 @@
+from django.http import JsonResponse
+from django.views.static import serve
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import BasePermission, SAFE_METHODS
 
 
 READ_ONLY_GROUP_NAME = "GPT只读测试"
 BUSINESS_MANAGER_GROUP_NAME = "ERP经营与绩效管理"
+TABLET_GROUP_NAME = "品检派工平板"
 READ_ONLY_WRITE_MESSAGE = "此账号为只读测试账号，只能查看数据，不能新增、修改或删除。"
 
 
@@ -17,11 +20,47 @@ def is_read_only_user(user) -> bool:
     )
 
 
+def is_dispatch_tablet(user):
+    return bool(user and user.is_authenticated and user.groups.filter(name=TABLET_GROUP_NAME).exists())
+
+
+class TabletBoundary:
+    """Default deny outside dispatch, including non-DRF views and admin.
+
+    A session issued to a tablet never becomes an unrestricted session if
+    the group is removed. Use the resolved route, not a URL prefix.
+    """
+    allowed = {"auth-login", "auth-logout", "auth-session", "health", "dispatch-board"}
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        return self.get_response(request)
+
+    def process_view(self, request, view_func, view_args, view_kwargs):
+        route = request.resolver_match.view_name
+        if view_func is serve or route in {"auth-login", "auth-logout", "health"}:
+            return
+        if not request.user.is_authenticated:
+            return
+        tablet = is_dispatch_tablet(request.user)
+        if request.session.get("dispatch_only") and not tablet:
+            from django.contrib.auth import logout
+            logout(request)
+            if route != "auth-session":
+                return JsonResponse({"detail": "平板权限已变更，请重新登录。"}, status=403)
+        if tablet and route not in self.allowed:
+            return JsonResponse({"detail": "此账号仅可使用品检派工。",
+                                 "code": "business_management_required"}, status=403)
+
+
 def can_manage_business(user) -> bool:
     return bool(
         user
         and user.is_authenticated
         and user.is_active
+        and not is_dispatch_tablet(user)
         and not is_read_only_user(user)
         and (user.is_superuser or user.groups.filter(name=BUSINESS_MANAGER_GROUP_NAME).exists())
     )
@@ -53,7 +92,7 @@ class IsAuthenticatedWithReadOnlyGuard(BasePermission):
 
     def has_permission(self, request, view):
         user = request.user
-        if not user or not user.is_authenticated:
+        if not user or not user.is_authenticated or is_dispatch_tablet(user):
             return False
         if request.method in SAFE_METHODS:
             return True

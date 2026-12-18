@@ -194,13 +194,15 @@ def effective_supplement_adjustments():
 
 def delivered_quantities_by_order(
     order_ids: Iterable[int], *, exclude_batch_id: int | None = None,
-    breakdown: dict | None = None,
+    breakdown: dict | None = None, attributed_shipments: dict | None = None,
 ) -> dict[int, int]:
     """Use one delivery balance for candidates, orders and auto-allocation.
 
     Confirmed weighted rows and legacy quantity shipments both consume an
     order.  Valid customer returns release the corresponding quantity again;
     draft/void weighted batches and internal rework never affect the balance.
+    If requested, also split the exact same net balance by
+    (order id, source kind, legacy shipment id or weighted line id).
     """
 
     ids = {int(value) for value in order_ids if value is not None}
@@ -212,11 +214,14 @@ def delivered_quantities_by_order(
             "physical_shipments": 0,
         } for order_id in ids})
 
-    def add_balance(order_id, gross, returned, physical, release=0):
+    def add_balance(order_id, gross, returned, physical, release=0, *, source_id, kind="WEIGHTED"):
         gross, returned = max(0, int(gross or 0)), max(0, int(returned or 0))
         after_return = max(0, gross - returned)
         release = min(after_return, int(release or 0))
         delivered[order_id] += after_return - release
+        if attributed_shipments is not None:
+            key = (order_id, kind, source_id)
+            attributed_shipments[key] = attributed_shipments.get(key, 0) + after_return - release
         if breakdown is not None:
             row = breakdown[order_id]
             row["all_effective_shipments"] += gross
@@ -240,7 +245,8 @@ def delivered_quantities_by_order(
         .annotate(returned=Sum("reworks__returned_quantity"))
     )
     for shipment in legacy_shipments:
-        add_balance(shipment["order_id"], shipment["shipped_quantity"], shipment["returned"], int(shipment["shipped_quantity"] or 0))
+        add_balance(shipment["order_id"], shipment["shipped_quantity"], shipment["returned"],
+                    int(shipment["shipped_quantity"] or 0), source_id=shipment["id"], kind="PIECES")
 
     weighted_lines = (
         QualityShipmentLine.objects.filter(
@@ -365,7 +371,7 @@ def delivered_quantities_by_order(
                     returned += legacy_returned
                 order_id = allocation["order_id"]
                 add_balance(order_id, allocation["piece_quantity"], returned,
-                            0 if order_id in physical_seen else physical_quantity, allocation["release"])
+                            0 if order_id in physical_seen else physical_quantity, allocation["release"], source_id=line_id)
                 physical_seen.add(order_id)
             continue
 
@@ -384,7 +390,7 @@ def delivered_quantities_by_order(
             ):
                 continue
             returned += case_quantity(case, unit)
-        add_balance(order_id, physical_quantity, returned, physical_quantity)
+        add_balance(order_id, physical_quantity, returned, physical_quantity, source_id=line_id)
     return delivered
 
 

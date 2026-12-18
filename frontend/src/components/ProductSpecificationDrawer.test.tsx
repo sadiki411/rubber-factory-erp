@@ -65,6 +65,8 @@ describe('ProductSpecificationDrawer', () => {
     renderDrawer()
 
     await user.type(screen.getByLabelText(/产品名称/), '照片产品')
+    expect(screen.getByRole('radio', { name: '待定' })).toBeChecked()
+    fireEvent.click(screen.getByRole('radio', { name: '品检机' }))
     const input = document.querySelector('input[type="file"]') as HTMLInputElement
     await user.upload(input, new File(['photo'], 'product.png', { type: 'image/png' }))
     await user.click(screen.getByRole('button', { name: /保\s*存/ }))
@@ -73,6 +75,7 @@ describe('ProductSpecificationDrawer', () => {
     const body = apiMocks.create.mock.calls[0][0] as FormData
     expect(body).toBeInstanceOf(FormData)
     expect(body.get('image')).toBeInstanceOf(File)
+    expect(body.get('default_inspection_mode')).toBe('MACHINE')
   }, 15_000)
 
   it('can clear an existing mold-model association', async () => {

@@ -24,6 +24,7 @@ vi.mock('./pages/InventoryPage', () => ({ InventoryLocationPage: () => <div>库�
 vi.mock('./pages/MoldRackLocationPage', () => ({ MoldRackLocationPage: ({ readOnly }: { readOnly?: boolean }) => <div>{readOnly ? '模具库位只读页面' : '模具库位管理页面'}</div> }))
 vi.mock('./pages/LoginPage', () => ({ LoginPage: () => <div>登录页面</div> }))
 vi.mock('./pages/AnalyticsPage', () => ({ AnalyticsPage: () => <div>经营与绩效合成数据</div> }))
+vi.mock('./dispatch/DispatchPage', () => ({ default: ({ manager }: { manager: boolean }) => <div>{manager ? '管理派工' : '平板派工'}</div> }))
 
 const originalUserAgent = navigator.userAgent
 function renderRoute(path: string) {
@@ -40,6 +41,14 @@ describe('QR location routing boundaries', () => {
     apiMocks.inventoryHistory.mockResolvedValue({ count: 0, next: null, results: [] })
   })
   afterEach(() => Object.defineProperty(navigator, 'userAgent', { configurable: true, value: originalUserAgent }))
+
+  it('keeps the dedicated tablet out of management routes even with a conflicting role', async () => {
+    apiMocks.session.mockResolvedValue({ authenticated: true, user: { id: 2, dispatch_only: true, can_manage_business: true } })
+    renderRoute('/analytics')
+    expect(await screen.findByText('平板派工')).toBeInTheDocument()
+    expect(screen.queryByText('经营与绩效合成数据')).not.toBeInTheDocument()
+    expect(screen.queryByText('管理派工')).not.toBeInTheDocument()
+  })
 
   it('opens inventory details and history in WeChat without fetching a session or showing edit controls', async () => {
     const { container } = renderRoute('/inventory/locations/K01-L01-P01')

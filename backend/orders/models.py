@@ -70,6 +70,15 @@ class BusinessImportBatch(models.Model):
 
 
 class ProductSpecification(TimeStampedModel):
+    class InspectionMode(models.TextChoices):
+        UNSET = "UNSET", "待定"
+        MANUAL = "MANUAL", "人工检"
+        MACHINE = "MACHINE", "品检机"
+
+    default_inspection_mode = models.CharField(
+        "默认品检方式", max_length=10, choices=InspectionMode.choices,
+        default=InspectionMode.UNSET, db_default=InspectionMode.UNSET,
+    )
     product_name = models.CharField("产品名称", max_length=200, blank=True, default="")
     customer_product_no = models.CharField(
         "客户产品号", max_length=100, blank=True, default="", db_index=True

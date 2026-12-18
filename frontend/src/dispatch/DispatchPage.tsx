@@ -1,0 +1,166 @@
+import { FullscreenExitOutlined, FullscreenOutlined, LogoutOutlined, PlusCircleFilled, ReloadOutlined } from '@ant-design/icons'
+import { useQueryClient } from '@tanstack/react-query'
+import { Modal } from 'antd'
+import { useEffect, useState } from 'react'
+import { ChooseRoute, People, Start, type Panel } from './Actions'
+import { DispatchAudit, DispatchReport } from './DispatchReport'
+import { beijingTime, steps } from './format'
+import { ProductCard } from './ProductCard'
+import { Queue } from './Queue'
+import { RecordEditor } from './RecordEditor'
+import { Records } from './Records'
+import { denied, useDispatch } from './useDispatch'
+import './dispatch.css'
+
+interface Props {
+  manager: boolean
+  readOnly: boolean
+  onLogout?: () => Promise<void>
+}
+
+const screens = {
+  manual: '现场派工', machine: '品检机', records: '最近记录', recovery: '去向与恢复', report: '时效与良率', audit: '操作留痕',
+}
+const titles = { route: '选下一步', temporary: '选返工产品', start: '确认安排', edit: '更正记录', void: '撤回这条记录？', restore: '恢复这条记录？', logout: '退出登录？' }
+
+function FullScreen() {
+  const [full, setFull] = useState(!!document.fullscreenElement)
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    const update = () => setFull(!!document.fullscreenElement)
+    document.addEventListener('fullscreenchange', update)
+    return () => document.removeEventListener('fullscreenchange', update)
+  }, [])
+  if (!document.fullscreenEnabled) return null
+  if (failed) return <small>此浏览器无法全屏</small>
+  return <button onClick={async () => {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen()
+      else await document.documentElement.requestFullscreen()
+    } catch { setFailed(true) }
+  }}>{full ? <><FullscreenExitOutlined />退出全屏</> : <><FullscreenOutlined />全屏</>}</button>
+}
+
+export default function DispatchPage({ manager, readOnly, onLogout }: Props) {
+  const [screen, setScreen] = useState<keyof typeof screens>('manual')
+  const [selected, setSelected] = useState<number>()
+  const [latest, setLatest] = useState<number | null>(null)
+  const [panel, setPanel] = useState<Panel>()
+  const [logoutError, setLogoutError] = useState(false)
+  const client = useQueryClient()
+  const { query, send, busy, error, notice, clear, uncertain, retry } = useDispatch(manager, readOnly, (result, board) => {
+    const source = board?.sources.find(s => s.key === result.source_key)
+    setLatest(result.log_id)
+    setPanel(source?.stage === 'CHOOSE' && result.stage === 'CHOOSE' ? { kind: 'route', source } : undefined)
+    setSelected(undefined)
+  })
+  function open(next?: Panel) {
+    clear()
+    setPanel(next)
+  }
+  const board = query.data
+  const refresh = () => void client.invalidateQueries({ queryKey: ['dispatch'] })
+  if (denied(query.error) || !board) return <div className="dp dp-stack">
+    <h1>品检派工</h1>
+    {query.error || query.isPaused
+      ? <><p role="alert">{query.error?.message || '网络已断开，请先联网'}</p><button onClick={refresh}>重新读取</button></>
+      : <p>正在读取派工…</p>}
+    {onLogout && <button onClick={() => void onLogout()}>退出登录</button>}
+  </div>
+  const machine = manager && screen === 'machine'
+  const logs = board.logs.filter(log => manager || log.process !== 'MACHINE')
+  const active = logs.filter(log => log.status === 'ACTIVE')
+  const current = active.filter(log => machine ? log.process === 'MACHINE' :
+    log.process !== 'MACHINE' && (selected ? log.employee_id === selected : log.id === latest))
+  const chosen = board.employees.find(e => e.id === selected)
+  const products = board.sources.filter(s => s.group === 'PRODUCT')
+  const shared = { manager, send, open, readOnly }
+  const feedback = uncertain
+    ? <div role="alert" className="dp-alert">网络中断，结果还没确认。请核对刚才的操作，不要重复派工。
+      <button disabled={busy} onClick={retry}>用原请求重试</button></div>
+    : error ? <div role="alert" className="dp-alert">{error}</div>
+    : busy ? <div role="status" className="dp-success">正在保存…</div>
+    : notice && <div role="status" className="dp-success">{notice}<button onClick={clear}>知道了</button></div>
+
+  return <div className="dp">
+    <header className="dp-heading">
+      <div><h1>品检派工</h1><small>更新于 {beijingTime(board.now)}</small></div>
+      <div className="dp-tools">
+        <button onClick={refresh} disabled={query.isFetching}><ReloadOutlined spin={query.isFetching} />刷新</button>
+        <FullScreen />
+        {onLogout && <button onClick={() => open({ kind: 'logout' })}><LogoutOutlined />退出</button>}
+      </div>
+    </header>
+    <nav aria-label="品检派工栏目" className="dp-options dp-tabs">
+      {(Object.keys(screens) as (keyof typeof screens)[]).filter(k => manager || !['machine', 'report', 'audit'].includes(k)).map(k =>
+        <button key={k} aria-pressed={screen === k} onClick={() => { setScreen(k); clear(); setSelected(undefined) }}>
+          {screens[k]}
+        </button>)}
+    </nav>
+    {(query.error || query.isPaused) && <div className="dp-alert" role="alert">刷新失败，显示上次读取结果。请联网后刷新再操作。</div>}
+    {!panel && feedback}
+    <fieldset disabled={busy || !!uncertain || !!query.error || query.isPaused}>
+      {(screen === 'manual' || machine) && <>
+        {!machine && !readOnly && <section>
+          <div className="dp-split">
+            <h2><i>1</i> 选人</h2>
+            <button className="dp-accent" onClick={() => open({ kind: 'temporary' })}><PlusCircleFilled /> 临时返工/补检</button>
+          </div>
+          <People employees={board.employees} active={active} selected={selected}
+            choose={id => { setLatest(null); clear(); setSelected(id === selected ? undefined : id) }} />
+          {!current.length && active.some(log => log.process !== 'MACHINE') && <small>点正在做的人员，可暂停、完工或撤回。</small>}
+        </section>}
+        {!!current.length && <section>
+          {machine && <h2>正在机检</h2>}
+          <Records logs={current} {...shared} />
+        </section>}
+        {machine && !!current.length && <p className="dp-callout">换规格 · 点下面的产品开始，自动结束上一项机检。</p>}
+        {!machine && !readOnly && <div className="dp-split dp-hint">
+          <h2><i>2</i> {chosen ? '给' + chosen.name + '选产品' : '点产品，选工序'}</h2>
+          {chosen && <button onClick={() => setSelected(undefined)}>取消选人</button>}
+        </div>}
+        <Queue sources={board.sources} machine={machine} {...shared} />
+      </>}
+      {screen === 'records' && <Records logs={logs} history {...shared} />}
+      {screen === 'recovery' && <Queue sources={board.sources} recovery {...shared} />}
+      {manager && screen === 'report' && <DispatchReport />}
+      {manager && screen === 'audit' && <DispatchAudit />}
+    </fieldset>
+    {panel && <Modal open centered width={panel.kind === 'temporary' ? 970 : 590} footer={null} closable={false}
+      mask={{ closable: false }} keyboard={!busy && !uncertain} onCancel={() => open()}
+      title={<div className="dp dp-split">
+        <button disabled={busy || !!uncertain} onClick={() => open(panel.kind === 'start' && panel.temporary ? { kind: 'temporary' } : undefined)}>返回</button>
+        <h2>{titles[panel.kind]}</h2>
+      </div>}>
+      <div className="dp dp-modal">
+        {feedback}
+        <fieldset disabled={busy || !!uncertain || !!query.error || query.isPaused}>
+          {panel.kind === 'temporary' && <div className="dp-grid">
+            {!products.length && <p>暂无可选产品，请先检查翔邦或艾斯霖产品档案。</p>}
+            {products.map(source => <button className="dp-box dp-select-product" key={source.key} onClick={() => open({ kind: 'start', source, temporary: true })}>
+              <ProductCard source={source} badge={false} />
+            </button>)}
+          </div>}
+          {panel.kind === 'start' && <Start panel={panel} board={board} active={active} selected={chosen?.id} send={send} />}
+          {panel.kind === 'route' && <ChooseRoute source={panel.source} send={send} />}
+          {panel.kind === 'edit' && <RecordEditor log={panel.log} board={board} manager={manager} send={send} />}
+          {(panel.kind === 'void' || panel.kind === 'restore') && <div className="dp-stack">
+            <ProductCard source={panel.log.source} badge={false} />
+            <h3>{panel.log.employee_name} · {steps[panel.log.process]} · {beijingTime(panel.log.started_at)}</h3>
+            <p>{panel.kind === 'void' ? '撤回后不计工时，负责人可恢复。订单、出货和库存都不变。' : '恢复后重新计入工时。'}</p>
+            <button className={panel.kind === 'void' ? 'dp-remove' : 'dp-primary'} onClick={() => send({
+              action: panel.kind === 'void' ? 'void' : 'restore', log_id: panel.log.id, version: panel.log.version,
+            }, panel.kind === 'void' ? '已撤回' : '已恢复')}>
+              {panel.kind === 'void' ? '确认撤回' : '确认恢复'}
+            </button>
+          </div>}
+          {panel.kind === 'logout' && onLogout && <div className="dp-stack">
+            <p>下次使用需要重新登录。正在做的工作会继续计时。</p>
+            {logoutError && <p role="alert">退出失败，请检查网络后重试。</p>}
+            <button className="dp-danger" onClick={() => void onLogout().catch(() => setLogoutError(true))}>确认退出登录</button>
+          </div>}
+        </fieldset>
+      </div>
+    </Modal>}
+  </div>
+}

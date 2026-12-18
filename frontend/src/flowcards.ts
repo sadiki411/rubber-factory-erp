@@ -100,7 +100,7 @@ export type FlowPrintPlan = { packets:Array<Array<{ id:string; card_no:string; s
 export type FlowContext = {
   preparation_enabled?: boolean
   write_enabled: boolean; product: FlowSnapshot['product']; run_id: number | null; mold_id: number | null; order_ids: number[]; orders: FlowSnapshot['orders']; suggested_molds: number | null
-  standards: Array<{ id: number; version: number; whole_mold: string; source: string; snapshot: { criteria: Criterion[]; appearance?: Array<{ id: number; name: string }>; hardness?: Record<string, { object: string; scale?: string }>; bake?: Record<string, unknown>; dimension_count?: number | null } }>
+  standards: Array<{ id: number; version: number; mold_id?: number | null; whole_mold: string; source: string; snapshot: { criteria: Criterion[]; appearance?: Array<{ id: number; name: string }>; hardness?: Record<string, { object: string; scale?: string }>; bake?: Record<string, unknown>; dimension_count?: number | null } }>
   requirement_warnings?: string[]
   raw_process_reference?: { primary_curing: string; secondary_curing: string; total_cavities: string; effective_cavities: string }
   existing_groups: FlowGroup[]; appearance: Array<{ id: number; name: string }>

@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import time, timedelta
 from unittest.mock import patch
 
 from django.db import IntegrityError, connection
@@ -21,6 +21,32 @@ from .helpers import QualityTestMixin, response_results
 
 
 class QualityCrudApiTests(QualityTestMixin, TestCase):
+    def test_dispatch_schedule_is_optional_and_validates_partial_edits(self):
+        created = self.client.post("/api/quality/employees/", {"name": "作息测试甲"}, format="json")
+        self.assertEqual(created.status_code, 201, created.content)
+        employee = QualityEmployee.objects.get(pk=created.json()["id"])
+        url = f"/api/quality/employees/{employee.pk}/"
+        self.assertIsNone(created.json()["work_start_time"])
+        self.assertEqual(employee.work_schedule(), (time(7, 30), time(19, 30), time(12), time(13)))
+        hours = {
+            "work_start_time": "08:00", "work_end_time": "18:00",
+            "lunch_start_time": "11:45", "lunch_end_time": "12:45",
+        }
+        saved = self.client.patch(url, hours, format="json")
+        self.assertEqual(saved.status_code, 200, saved.content)
+        self.assertEqual(saved.json()["work_end_time"], "18:00:00")
+        for field, value in (
+            ("work_end_time", "07:00"), ("lunch_end_time", "11:44"),
+            ("work_start_time", "12:00"), ("lunch_end_time", "18:10"),
+        ):
+            with self.subTest(field=field):
+                self.assertEqual(self.client.patch(url, {field: value}, format="json").status_code, 400)
+        employee.refresh_from_db()
+        self.assertEqual(employee.work_schedule(), (time(8), time(18), time(11, 45), time(12, 45)))
+        restored = self.client.patch(url, dict.fromkeys(hours), format="json")
+        self.assertEqual(restored.status_code, 200, restored.content)
+        self.assertTrue(all(restored.json()[field] is None for field in hours))
+
     def test_employee_quick_create_generates_number_and_defaults_to_inspector(self):
         first = self.client.post(
             "/api/quality/employees/",

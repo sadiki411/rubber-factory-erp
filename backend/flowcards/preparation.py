@@ -163,7 +163,7 @@ def common_order_adoption_key(orders, documents):
     return next(iter(keys)) if len(keys) == 1 and "" not in keys and same_reference_only_text(documents) else ""
 
 
-def applicable_standards(product, run, orders, inspections=None, documents=None):
+def applicable_standards(product, run, orders, inspections=None, documents=None, *, candidates=None):
     if not run and not orders:
         # Product-profile inspection is not an applicability decision for a job.
         return list(StandardRevision.objects.filter(product=product).order_by("-version"))
@@ -173,21 +173,37 @@ def applicable_standards(product, run, orders, inspections=None, documents=None)
         inspections = ci.get_order_snapshots(orders)
     codes = {s["customer_code"] for s in inspections.values()}
     customer_code = next(iter(codes)) if len(codes) == 1 and len(inspections) == len(orders) else ""
-    qs = StandardRevision.objects.filter(product=product).filter(Q(mold__isnull=True) | Q(mold_id=run.mold_id if run else None))
-    # Unknown customer never grants applicability to a different known customer.
-    scope = Q(customer_key="") | Q(customer_key=customer or "")
-    if customer_code:
-        scope = (Q(customer_key="") | Q(customer_key__iexact=customer_code) |
-                 Q(customer_key=customer or "", source_kind__in=("FACTORY_PROCESS", "FACTORY_EXPERIENCE")))
-    qs = qs.filter(scope)
     ids = [o.pk for o in orders]
-    qs = qs.filter(Q(applicable_order__isnull=True) | Q(applicable_order_id__in=ids))
+    if candidates is None:
+        candidates = StandardRevision.objects.filter(product=product).filter(
+            Q(mold__isnull=True) | Q(mold_id=run.mold_id if run else None)
+        ).filter(Q(applicable_order__isnull=True) | Q(applicable_order_id__in=ids))
+        # Unknown customer never grants applicability to a different known customer.
+        scope = Q(customer_key="") | Q(customer_key=customer or "")
+        if customer_code:
+            scope = (Q(customer_key="") | Q(customer_key__iexact=customer_code) |
+                     Q(customer_key=customer or "", source_kind__in=("FACTORY_PROCESS", "FACTORY_EXPERIENCE")))
+        candidates = candidates.filter(scope).order_by("-version")
+    else:
+        # The dispatch board loads active candidates for many products at once.
+        # Retain the same scope as the database branch before snapshot checks.
+        def in_scope(row):
+            if (row.product_id != product.pk or (row.mold_id and (not run or run.mold_id != row.mold_id))
+                    or (row.applicable_order_id and row.applicable_order_id not in ids)):
+                return False
+            if not row.customer_key:
+                return True
+            if customer_code:
+                return (row.customer_key.casefold() == customer_code.casefold()
+                        or (row.customer_key == customer and row.source_kind in ("FACTORY_PROCESS", "FACTORY_EXPERIENCE")))
+            return row.customer_key == customer
+        candidates = filter(in_scope, candidates)
     direct_batch = not run and len(orders) > 1
     if direct_batch and documents is None:
         documents = ci.card_payloads(orders, inspections)
     shared_key = common_order_adoption_key(orders, documents) if direct_batch else ""
     result = []
-    for row in qs.order_by("-version"):
+    for row in candidates:
         adopted = row.snapshot.get("customer_reference")
         if adopted:
             if direct_batch:

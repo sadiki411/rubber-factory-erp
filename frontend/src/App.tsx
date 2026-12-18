@@ -10,6 +10,7 @@ import type { SessionResponse } from './types'
 
 const DashboardPage = lazy(() => import('./pages/DashboardPage').then((module) => ({ default: module.DashboardPage })))
 const AnalyticsPage = lazy(() => import('./pages/AnalyticsPage').then((module) => ({ default: module.AnalyticsPage })))
+const DispatchPage = lazy(() => import('./dispatch/DispatchPage'))
 const ImportPage = lazy(() => import('./pages/ImportPage').then((module) => ({ default: module.ImportPage })))
 const MoldDetailPage = lazy(() => import('./pages/MoldDetailPage').then((module) => ({ default: module.MoldDetailPage })))
 const MoldsPage = lazy(() => import('./pages/MoldsPage').then((module) => ({ default: module.MoldsPage })))
@@ -34,7 +35,7 @@ const sessionKey = ['session'] as const
 
 function sessionScope(session?: SessionResponse) {
   const user = session?.authenticated ? session.user : undefined
-  return user ? `${user.id}:${Boolean(user.read_only)}:${canManageBusiness(user)}` : 'anonymous'
+  return user ? `${user.id}:${Boolean(user.read_only)}:${canManageBusiness(user)}:${Boolean(user.dispatch_only)}` : 'anonymous'
 }
 
 function clearSessionData(queryClient: QueryClient) {
@@ -90,7 +91,7 @@ export function App() {
     return () => window.removeEventListener(BUSINESS_ACCESS_DENIED, onDenied)
   }, [queryClient])
 
-  if (publicLocationPath) {
+  if (publicLocationPath && !sessionQuery.data?.user?.dispatch_only) {
     return (
       <Suspense fallback={<div className="route-loading"><Skeleton active /></div>}>
         <Routes>
@@ -130,6 +131,15 @@ export function App() {
   }
 
   const manageBusiness = canManageBusiness(sessionQuery.data.user)
+  if (sessionQuery.data.user?.dispatch_only) {
+    return <Suspense fallback={<div className="route-loading"><Skeleton active /></div>}>
+      <Routes>
+        <Route path="dispatch" element={<DispatchPage key={sessionScope(sessionQuery.data)} manager={false}
+          readOnly={Boolean(sessionQuery.data.user.read_only)} onLogout={logout} />} />
+        <Route path="*" element={<Navigate to="/dispatch" replace />} />
+      </Routes>
+    </Suspense>
+  }
   return (
     <Suspense fallback={<div className="route-loading"><Skeleton active /></div>}>
       <Routes>
@@ -146,6 +156,7 @@ export function App() {
           <Route path="flow-cards" element={<FlowCardsPage />} />
           <Route path="flow-cards/cards/:id" element={<FlowCardDetailPage />} />
           <Route path="quality" element={<QualityPage />} />
+          {manageBusiness && <Route path="dispatch" element={<DispatchPage manager readOnly={false} />} />}
           <Route path="analytics" element={manageBusiness ? <AnalyticsPage /> : <BusinessForbidden />} />
           <Route path="molds" element={<MoldsPage />} />
           <Route path="molds/:id" element={<MoldDetailPage />} />

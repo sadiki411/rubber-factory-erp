@@ -149,6 +149,7 @@ class ProductSpecificationSerializer(AuditedModelSerializer):
             "small_strip_count",
             "forming_material_weight_g",
             "image",
+            "default_inspection_mode",
             "remove_image",
             "strip_count",
             "primary_curing",
