@@ -3,11 +3,13 @@ import { ArrowRightOutlined, CheckCircleFilled, PlayCircleFilled, ToolOutlined, 
 import type { Board, Employee, Send, Source, Stage, Step, WorkLog } from './types'
 import { steps } from './format'
 import { ProductCard } from './ProductCard'
+import { overtimeShift } from './shift'
 
 export type Panel =
   | { kind: 'temporary' }
   | { kind: 'start'; source: Source; temporary?: boolean; machine?: boolean }
   | { kind: 'route'; source: Source }
+  | { kind: 'resume'; log: WorkLog }
   | { kind: 'edit' | 'void' | 'restore'; log: WorkLog }
   | { kind: 'logout' }
 
@@ -29,6 +31,42 @@ export function People({ employees, active, selected, choose }: {
   </div>
 }
 
+function ClockButton({ shift, disabled, title, onStart }: {
+  shift: ReturnType<typeof overtimeShift>
+  disabled?: boolean
+  title: string
+  onStart: (overtime: boolean) => void
+}) {
+  const [confirmed, setConfirmed] = useState(false)
+  return <>
+    {shift && <div className="dp-callout">
+      <p role="alert"><strong>已过{shift.name}下班时间（{shift.end}）</strong>。如需加班，请勾选后再开始。</p>
+      <label className="dp-check">
+        <input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />
+        本次按加班计时
+      </label>
+    </div>}
+    <button className="dp-primary dp-large" disabled={disabled || (!!shift && !confirmed)}
+      onClick={() => onStart(!!shift && confirmed)}>
+      <PlayCircleFilled /> {title}
+    </button>
+  </>
+}
+
+export function Resume({ log, board, send }: { log: WorkLog; board: Board; send: Send }) {
+  const employee = board.employees.find(e => e.id === log.employee_id)
+  const shift = overtimeShift(board.now, employee)
+  const done = log.status === 'DONE'
+  return <div className="dp-stack">
+    <ProductCard source={log.source} badge={false} />
+    <h3>{employee?.name || log.employee_name} · {steps[log.process]}</h3>
+    <ClockButton key={shift?.key} shift={shift} title={done ? '重新打开' : '继续'}
+      onStart={overtime => send({
+        action: done ? 'reopen' : 'resume', log_id: log.id, version: log.version, overtime,
+      }, overtime ? '已开始加班计时' : '已从现在开始计时')} />
+  </div>
+}
+
 export function Start({ panel, selected, board, active, send }: {
   panel: Extract<Panel, { kind: 'start' }>
   selected?: number
@@ -45,6 +83,7 @@ export function Start({ panel, selected, board, active, send }: {
   const [process, setProcess] = useState(choices[0])
   const previous = active.find(log => machine ? log.process === 'MACHINE' : log.process !== 'MACHINE' && log.employee_id === person)
   const sameWork = previous && previous.source.key === source.key && previous.process === process
+  const shift = overtimeShift(board.now, machine || choose || sameWork ? undefined : employee)
   return <div className="dp-stack">
     <ProductCard source={source} badge={!temporary} />
     {!machine && (!employee || choose
@@ -56,13 +95,12 @@ export function Start({ panel, selected, board, active, send }: {
     {temporary && <p>先计返工用时，之后可在记录里关联退货单。</p>}
     {previous && <div className="dp-callout">{sameWork ? '这项工作已经开始了' :
       '开始后会自动结束上一项 · ' + previous.source.specification + ' / ' + previous.source.material + ' ' + steps[previous.process]}</div>}
-    <button className="dp-primary dp-large" disabled={(!machine && (!employee || choose)) || !!sameWork}
-      onClick={() => send({
+    <ClockButton key={shift?.key} shift={shift} disabled={(!machine && (!employee || choose)) || !!sameWork}
+      title={machine ? '开始机检' : '开始' + steps[process]}
+      onStart={overtime => send({
         action: 'start', source_key: source.key, version: source.version, employee_id: machine ? null : employee!.id,
-        process, temporary: !!temporary,
-      }, '已开始' + steps[process])}>
-      <PlayCircleFilled /> {machine ? '开始机检' : '开始' + steps[process]}
-    </button>
+        process, temporary: !!temporary, overtime,
+      }, overtime ? '已开始加班计时' : '已开始' + steps[process])} />
   </div>
 }
 

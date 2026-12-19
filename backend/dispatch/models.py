@@ -1,5 +1,5 @@
 """Dispatch facts only. No shipment, stock or production quantities live here."""
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
@@ -86,13 +86,15 @@ class WorkLog(models.Model):
 
     @property
     def cutoff(self):
+        # Confirmed overtime may run until Beijing midnight. The original
+        # shift remains frozen, including its regular finishing time.
+        if self.overtime:
+            return self.at(time.min) + timedelta(days=1)
         return self.at(self.shift_end)
 
     def elapsed(self, now):
         start = max(self.started_at, self.at(self.shift_start))
-        end = self.ended_at or now
-        if not self.overtime:
-            end = min(end, self.cutoff)
+        end = min(self.ended_at or now, self.cutoff)
         seconds = (end - start).total_seconds()
         if self.rest_start and self.rest_end:
             overlap = min(self.at(self.rest_end), end) - max(self.at(self.rest_start), start)

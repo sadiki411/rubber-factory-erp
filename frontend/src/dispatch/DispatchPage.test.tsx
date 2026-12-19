@@ -102,7 +102,7 @@ it('平板隐藏管理报表和机检计时，只有翔邦退货可跳过，支�
   await renderBoard()
   expect(screen.queryByRole('button', { name: /时效|留痕|品检机/ })).toBeNull()
   expect(screen.queryByText(/机检操作人/)).toBeNull()
-  click(/免人工返工/)
+  click(/免返工跳过/)
   await waitFor(() => expect(screen.queryByText('退回甲')).toBeNull())
   click('去向与恢复')
   click(/恢复待安排/)
@@ -184,8 +184,12 @@ it('负责人机检单独开始、暂停和换规格，按当前来源提交', a
     { ...finished, stage: 'MACHINE', key: 'run:9:8', specification: '产品乙', version: 5 },
   ]
   update = cmd => {
-    if (cmd.action === 'start') board.logs = [{ ...timer, source: board.sources[0], employee_id: null, process: 'MACHINE' }]
-    if (cmd.action === 'pause') board.logs = [{ ...board.logs[0], status: 'PAUSED' }]
+    if (cmd.action === 'start') board.logs = [{ ...timer, source: board.sources.find(s => s.key === cmd.source_key)!, employee_id: null, process: 'MACHINE' }]
+    if (cmd.action === 'pause') board.logs = [{ ...board.logs[0], status: 'PAUSED', machine_pending: true }]
+    if (cmd.action === 'resume') board.logs = [
+      { ...board.logs[0], machine_pending: false },
+      { ...board.logs[0], id: 11, status: 'ACTIVE', machine_pending: false },
+    ]
   }
   await renderBoard(true)
   click('品检机')
@@ -193,13 +197,21 @@ it('负责人机检单独开始、暂停和换规格，按当前来源提交', a
   click(/开始机检/)
   await close()
   expect(calls[0]).toMatchObject({ process: 'MACHINE', employee_id: null, version: 2, source_key: finished.key })
+  expect(screen.queryByRole('button', { name: /产品甲.*安排机检/ })).toBeNull()
   click(/产品乙.*安排机检/)
   expect(within(screen.getByRole('dialog')).getByText(/自动结束上一项.*产品甲/)).toBeInTheDocument()
   click(/开始机检/)
   await close()
   expect(calls[1]).toMatchObject({ process: 'MACHINE', version: 5, source_key: 'run:9:8' })
   click(/暂停/)
-  await waitFor(() => expect(calls[2]).toMatchObject({ action: 'pause', log_id: 10, version: 3 }))
+  await screen.findByText('已暂停的机检任务')
+  expect(calls[2]).toMatchObject({ action: 'pause', log_id: 10, version: 3 })
+  expect(screen.queryByRole('button', { name: /产品乙.*安排机检/ })).toBeNull()
+  click(/继续/)
+  await screen.findByText('正在机检')
+  expect(calls[3]).toMatchObject({ action: 'resume', log_id: 10, version: 3 })
+  expect(screen.queryByText('已暂停的机检任务')).toBeNull()
+  expect(screen.queryByRole('button', { name: /产品乙.*安排机检/ })).toBeNull()
 })
 
 it('整单团队产出未登记不显示假零，有明确零值时保留且不算时效', async () => {
@@ -243,12 +255,30 @@ it('原单已结时不恢复待安排，失效来源需明确改关联后才能�
   expect(calls[0]).toMatchObject({ action: 'edit', source_key: returned.key })
 })
 
-it('开始作业时已过下班时间，明确提示暂停和加班更正', async () => {
-  await renderBoard()
-  api.mockResolvedValueOnce({ source_key: finished.key, log_id: 77, stage: 'WHOLE', auto_paused: true })
-  click(/甲工/)
-  click(/安排看整模/)
-  click(/开始看整模/)
-  await close()
-  expect(await screen.findByText(/已过下班时间，已自动暂停/)).toBeVisible()
+it('仅列出仍可继续的最新机检暂停段，可直接完工，同规格其他来源保留待检', async () => {
+  const source: Source = { ...finished, stage: 'MACHINE', version: 4 }
+  const paused: WorkLog = { ...timer, process: 'MACHINE', status: 'PAUSED', employee_id: null, source, machine_pending: true }
+  board.sources = [source, { ...source, run_id: 9, key: 'run:9:8' }]
+  board.logs = [
+    paused,
+    { ...paused, id: 11, machine_pending: false },
+    { ...paused, id: 12, source: { ...source, stage: 'MANUAL' } },
+    { ...paused, id: 13, status: 'VOID' },
+    { ...paused, id: 14, status: 'DONE' },
+    { ...paused, id: 15, source: { ...source, archived: true } },
+  ]
+  update = cmd => {
+    if (cmd.action === 'finish') {
+      board.logs = [{ ...paused, status: 'DONE', machine_pending: false }]
+      board.sources[0] = { ...source, stage: 'DONE' }
+    }
+  }
+  await renderBoard(true)
+  click('品检机')
+  expect(screen.getAllByRole('button', { name: /继续/ })).toHaveLength(1)
+  expect(screen.getAllByRole('button', { name: /安排机检/ })).toHaveLength(1)
+  expect(screen.getByRole('button', { name: /任务 #9.*安排机检/ })).toBeVisible()
+  click(/完工/)
+  await waitFor(() => expect(screen.queryByText('已暂停的机检任务')).toBeNull())
+  expect(calls[0]).toMatchObject({ action: 'finish', log_id: 10, version: 3 })
 })

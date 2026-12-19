@@ -192,6 +192,12 @@ class Dispatch:
         row = WorkLog(started_at=self.now, temporary=temporary)
         assign(row, src)
         personnel(row, employee_id, process)
+        # Validate before switching away from any current job. An old or
+        # stale checkbox cannot turn a daytime start into an extended shift.
+        if process != Process.MACHINE and self.now >= row.cutoff:
+            require(self.data["overtime"],
+                    f"已到下班时间（{row.shift_end:%H:%M}），请勾选「本次按加班计时」后再开始。")
+            row.overtime = True
         current = list(related_resource(row).filter(status=Status.ACTIVE))
         require(len(current) <= 1, "人员和机检各有正在做的活，请先确认暂停。")
         if current:
@@ -202,8 +208,6 @@ class Dispatch:
             self.stop(old, "switch")
             row.switched_from, row.switched_version = old, old.version
         check_overlap(row)
-        if expired(row, self.now):
-            row.status, row.ended_at, row.auto_paused = Status.PAUSED, self.now, True
         self.save_log(row, self.data["action"], {})
         return row
 
@@ -269,10 +273,8 @@ class Dispatch:
         before = snapshot(row)
         start, end = data["started_at"], data["ended_at"]
         require(start <= self.now and (not end or start <= end <= self.now), "请核对起止时间，不可晚于现在。")
-        require(not end or start.astimezone(BEIJING).date() == end.astimezone(BEIJING).date(),
-                "跨天请分段记录，不能自动算通宵。")
         require(end or row.status == Status.ACTIVE, "结束时间不能为空，继续做请点重新打开。")
-        require(end or not data["overtime"], "加班请明确填写实际结束时间。")
+        require(end or not data["overtime"] or row.overtime, "加班请明确填写实际结束时间。")
         identity_changed = src.get("archived") or target["key"] != src["key"] or row.process != data["process"]
         if identity_changed:
             self.unwind(row, src)
@@ -283,11 +285,19 @@ class Dispatch:
         row.notes, row.overtime = data["notes"], data["overtime"]
         row.started_at, row.ended_at = start, end
         row.auto_paused = False
+        # Midnight is the exclusive end of the original work day. Let the
+        # operator correct a note on an automatically stopped segment.
+        require(not end or start.astimezone(BEIJING).date() == end.astimezone(BEIJING).date()
+                or (row.overtime and end == row.cutoff), "跨天请分段记录，不能自动算通宵。")
+        # Do not silently reduce a real after-hours segment to zero when
+        # changing its employee or unchecking overtime during a correction.
+        require(row.overtime or start < row.cutoff or end == start,
+                "此段在下班后开始，请确认加班或更正开始时间。")
         if not end and not row.temporary:
             require(compatible(target["stage"], row.process), "正在做的工序与去向不符，请先暂停或改分流。")
         if end and row.status == Status.ACTIVE:
             row.status = Status.PAUSED
-        if not row.overtime and (end or self.now) > row.cutoff:
+        if (end or self.now) > row.cutoff or (not end and self.now == row.cutoff):
             row.ended_at, row.auto_paused = cutoff_end(row), True
             if row.status == Status.ACTIVE:
                 row.status = Status.PAUSED

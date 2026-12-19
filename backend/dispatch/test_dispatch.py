@@ -92,6 +92,83 @@ class DispatchTests(DispatchFixtures, APITestCase):
         self.assertEqual(WorkLog.objects.get(pk=check).effective_seconds, 7200)
         self.assertNotEqual(reopened["log_id"], check)
 
+    def test_only_required_defaults_to_whole_and_preserves_explicit_choices(self):
+        self.standard("NOT_REQUIRED")
+
+        def sources():
+            return {r["key"]: r for r in self.get_board()["sources"]}
+
+        rows = sources()
+        for key, mold in ((self.ak, "NOT_REQUIRED"), (self.ck, "UNKNOWN")):
+            self.assertEqual((rows[key]["whole_mold"], rows[key]["mode"], rows[key]["stage"]),
+                             (mold, "MACHINE", "MANUAL"))
+        self.assertFalse(SourceState.objects.exists())
+        self.route(self.ak, "MACHINE")
+        self.route(self.ck, "WHOLE")
+        self.product.default_inspection_mode = "UNSET"
+        self.product.save()
+        rows = sources()
+        self.assertEqual((rows[self.ak]["stage"], rows[self.ck]["stage"]), ("MACHINE", "WHOLE"))
+        self.route(self.ck, "RESET", version=1)
+        self.assertEqual(sources()[self.ck]["stage"], "MANUAL")
+        self.assertTrue(self.start(self.ck, version=2))
+
+    def test_machine_pending_only_latest_pause_until_resumed_rerouted_or_finished(self):
+        self.client.force_login(self.user)
+
+        def pending():
+            return [r["id"] for r in self.get_board(at(17))["logs"] if r["machine_pending"]]
+
+        self.route(self.ak, "MACHINE")
+        first = self.start(self.ak, at(8), process="MACHINE", version=1, employee_id=None)
+        self.assertEqual(pending(), [])
+        self.record("pause", first, at(9))
+        self.assertEqual(pending(), [first])
+        self.route(self.ak, "MANUAL", when=at(9), version=1)
+        self.assertEqual(pending(), [])
+        self.route(self.ak, "MACHINE", when=at(10), version=2)
+        self.assertEqual(pending(), [first])
+        second = self.record("resume", first, at(10))["log_id"]
+        self.assertEqual(pending(), [])
+        self.record("pause", second, at(11))
+        self.assertEqual(pending(), [second])
+        self.record("void", second, at(11, 10))
+        self.assertEqual(pending(), [])
+        self.record("restore", second, at(11, 15))
+        self.assertEqual(pending(), [second])
+        self.record("finish", second, at(12))
+        self.assertEqual(pending(), [])
+        self.route(self.ak, "MACHINE", when=at(13), version=4)
+        self.assertEqual(pending(), [])
+        third = self.start(self.ak, at(13), process="MACHINE", version=5, employee_id=None)
+        self.record("pause", third, at(14))
+        self.assertEqual(pending(), [third])
+        self.record("void", third, at(15))
+        self.assertEqual(pending(), [])
+        self.assertEqual(WorkLog.objects.get(pk=first).status, "PAUSED")
+
+    def test_unrouted_legacy_clocks_remain_operable_without_rewriting_history(self):
+        self.standard("NOT_REQUIRED")
+        machine = WorkLog.objects.create(source_key=self.ak, customer="A", product=self.product, order=self.a,
+                                         process="MACHINE", shift_start=time.min, shift_end=time.max, started_at=at(8))
+        whole = WorkLog.objects.create(source_key=self.ck, customer="C", product=self.product, order=self.c,
+                                       process="WHOLE", employee=self.worker, started_at=at(8), ended_at=at(9),
+                                       status="PAUSED")
+        self.client.force_login(self.user)
+        with CaptureQueriesContext(connection) as queries:
+            logs = {r["id"]: r for r in self.get_board()["logs"]}
+        self.assertFalse(any(q["sql"].startswith(("INSERT", "UPDATE", "DELETE")) for q in queries))
+        self.assertEqual(logs[machine.pk]["source"]["stage"], "MACHINE")
+        self.assertEqual(logs[whole.pk]["source"]["stage"], "WHOLE")
+        self.assertFalse(logs[machine.pk]["machine_pending"])
+        self.assertFalse(SourceState.objects.exists())
+        next_day = {r["id"]: r for r in self.get_board(at(8, day=19))["logs"]}
+        self.assertTrue(next_day[machine.pk]["machine_pending"])
+        continued = self.record("resume", machine.pk, at(8, day=19))["log_id"]
+        self.assertEqual(self.record("finish", continued, at(9, day=19))["stage"], "DONE")
+        self.assertEqual(self.record("finish", whole.pk, at(9, day=19))["stage"], "CHOOSE")
+        self.assertEqual(WorkLog.objects.get(pk=machine.pk).started_at, at(8))
+
     def test_machine_switch_and_pause_independent_of_lunch(self):
         self.client.force_login(self.user)
         self.route(self.ak, "MACHINE")
@@ -129,6 +206,66 @@ class DispatchTests(DispatchFixtures, APITestCase):
         self.record("edit", short, at(9, day=19), employee_id=self.other.pk, process="CHECK",
                     source_key=self.ak, started_at=at(7), ended_at=at(2, day=19), overtime=True, expected=400)
         self.assertEqual(WorkLog.objects.get(pk=short).effective_seconds, 11 * 3600)
+
+    def test_after_hours_requires_fresh_consent_for_start_resume_and_reopen(self):
+        self.other.work_end_time = time(18)
+        self.other.save()
+        employees = {e["id"]: e for e in self.get_board()["employees"]}
+        self.assertEqual(employees[self.worker.pk]["work_end_time"], "19:30")
+        self.assertEqual(employees[self.other.pk]["work_end_time"], "18:00")
+        error = self.cmd("start", at(18), source_key=self.ak, employee_id=self.other.pk, process="CHECK", expected=400)
+        self.assertIn("18:00", error["detail"])
+        self.assertIn("本次按加班计时", error["detail"])
+        self.assertFalse(WorkLog.objects.exists())
+        self.assertFalse(DispatchEvent.objects.exists())
+        first = self.start(self.ak, at(18), employee_id=self.other.pk, overtime=True)
+        row = self.get_board(at(18, 15))["logs"][0]
+        self.assertEqual((row["status"], row["overtime"], row["effective_seconds"]), ("ACTIVE", True, 900))
+        self.record("pause", first, at(18, 30))
+        self.record("resume", first, at(19), expected=400)
+        second = self.record("resume", first, at(19), overtime=True)["log_id"]
+        self.assertEqual(self.record("finish", second, at(20))["stage"], "DONE")
+        self.record("reopen", second, at(21), expected=400)
+        self.assertEqual(SourceState.objects.get(key=self.ak).stage, "DONE")
+        self.assertEqual(WorkLog.objects.count(), 2)
+        self.other.work_end_time = time(19, 30)
+        self.other.save()
+        third = self.record("reopen", second, at(21, 30), overtime=True)["log_id"]
+        self.assertEqual(WorkLog.objects.get(pk=first).shift_end, time(18))
+        self.assertEqual(WorkLog.objects.get(pk=third).shift_end, time(19, 30))
+        self.record("edit", third, at(22), employee_id=self.other.pk, source_key=self.ak, process="CHECK",
+                    started_at=at(21, 30), ended_at=None, overtime=True, notes="补记")
+        self.record("edit", third, at(22), employee_id=self.other.pk, source_key=self.ak, process="CHECK",
+                    started_at=at(21, 30), ended_at=None, overtime=False, expected=400)
+        row = self.get_board(at(9, day=19))["logs"][0]
+        self.assertEqual((row["status"], row["ended_at"], row["effective_seconds"]),
+                         ("PAUSED", at(0, day=19).isoformat(), 9000))
+        self.assertTrue(row["auto_paused"])
+        self.assertEqual(WorkLog.objects.get(pk=third).status, "ACTIVE")
+        self.record("edit", third, at(9, day=19), employee_id=self.other.pk, source_key=self.ak, process="CHECK",
+                    started_at=at(21, 30), ended_at=at(0, day=19), overtime=True, notes="更正备注")
+        self.record("edit", third, at(9, day=19), employee_id=self.other.pk, source_key=self.ak, process="CHECK",
+                    started_at=at(21, 30), ended_at=at(0, 1, day=19), overtime=True, expected=400)
+        self.assertEqual(WorkLog.objects.get(pk=third).effective_seconds, 9000)
+        self.assertTrue(DispatchEvent.objects.filter(action="shift_end", log_id=third).exists())
+
+    def test_stale_overtime_flag_cannot_extend_a_day_shift_and_switch_is_reversible(self):
+        first = self.start(self.ak, at(8), overtime=True)
+        self.assertFalse(WorkLog.objects.get(pk=first).overtime)
+        self.start(self.ck, at(19, 30), expected=400)
+        self.assertEqual(WorkLog.objects.count(), 1)
+        second = self.start(self.ck, at(20), overtime=True)
+        old = WorkLog.objects.get(pk=first)
+        self.assertEqual((old.status, old.ended_at, old.effective_seconds), ("PAUSED", at(19, 30), 37800))
+        key = f"product:{self.product.pk}:A"
+        self.start(key, at(21), process="REWORK", temporary=True, expected=400)
+        self.assertEqual(WorkLog.objects.get(pk=second).status, "ACTIVE")
+        wrong = self.start(key, at(21), process="REWORK", temporary=True, overtime=True)
+        self.assertEqual(WorkLog.objects.get(pk=second).effective_seconds, 3600)
+        self.record("void", wrong, at(21, 5))
+        self.assertEqual(WorkLog.objects.get(pk=second).status, "ACTIVE")
+        self.record("finish", second, at(21, 30))
+        self.assertEqual(WorkLog.objects.get(pk=second).effective_seconds, 5400)
 
     def test_shared_inspection_and_replayed_request_never_double_count(self):
         self.route(self.ck)

@@ -11,7 +11,8 @@ from rest_framework.views import APIView
 from erp.permissions import (
     CanManageBusiness, READ_ONLY_WRITE_MESSAGE, can_manage_business, is_dispatch_tablet, is_read_only_user,
 )
-from .board import board, iso, log_query
+from .audit import audit_rows
+from .board import board, log_query
 from .models import DispatchEvent, Stage, WorkLog
 from .reports import build_report
 from .services import dispatch
@@ -89,9 +90,5 @@ class AuditView(APIView):
 
     @extend_schema(responses=dict)
     def get(self, request):
-        events = DispatchEvent.objects.select_related("actor").order_by("-pk")
-        return Response({"events": [
-            {"at": iso(e.at), "actor": e.actor.get_full_name() or f"操作员 #{e.actor_id}",
-             "action": e.action, "log_id": e.log_id, "source_key": e.source_key,
-             "before": e.before, "after": e.after} for e in events
-        ]})
+        events = DispatchEvent.objects.select_related("actor").defer("actor__password").order_by("-pk")
+        return Response({"events": audit_rows(events)})

@@ -52,12 +52,14 @@ export function RecordEditor({ log, board, manager, send }: { log: WorkLog; boar
         </select>
       </label>
     </div>
-    <label>开始时间（北京）
-      <input type="datetime-local" step="1" value={start} required onChange={event => setStart(event.target.value)} />
-    </label>
-    <label>实际结束时间（北京）{log.status === 'ACTIVE' && ' · 留空继续计时'}
-      <input type="datetime-local" step="1" value={end} required={log.status !== 'ACTIVE'} onChange={event => setEnd(event.target.value)} />
-    </label>
+    <div className="dp-pair dp-dates">
+      <label>开始时间（北京）
+        <input type="datetime-local" step="1" value={start} required onChange={event => setStart(event.target.value)} />
+      </label>
+      <label>实际结束时间（北京）{log.status === 'ACTIVE' && ' · 留空继续计时'}
+        <input type="datetime-local" step="1" value={end} required={log.status !== 'ACTIVE'} onChange={event => setEnd(event.target.value)} />
+      </label>
+    </div>
     <label className="dp-check">
       <input type="checkbox" checked={overtime} onChange={event => setOvertime(event.target.checked)} />
       确认加班延长，按实际结束时间算
@@ -65,6 +67,8 @@ export function RecordEditor({ log, board, manager, send }: { log: WorkLog; boar
     <label>备注
       <textarea value={notes} maxLength={500} onChange={event => setNotes(event.target.value)} rows={2} />
     </label>
-    <button type="submit" className="dp-primary" disabled={!selected}>保存更正</button>
+    <div className="dp-save">
+      <button type="submit" className="dp-primary" disabled={!selected}>保存更正</button>
+    </div>
   </form>
 }

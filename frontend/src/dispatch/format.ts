@@ -31,9 +31,13 @@ export const stages: Record<Stage, string> = {
 }
 export const statusNames = { ACTIVE: '进行中', PAUSED: '已暂停', DONE: '已完工', VOID: '已撤回' }
 
-export function sourceLabel(s: Source) {
+export function sourceParts(s: Source) {
   return [customers[s.customer], s.order_no && s.order_no + ' / ' + s.item_no, s.run_id && '生产任务 #' + s.run_id, s.return_no]
-    .filter(Boolean).join(' · ')
+    .filter(Boolean)
+}
+
+export function sourceLabel(s: Source) {
+  return sourceParts(s).join(' · ')
 }
 
 export function duration(seconds?: number | null) {

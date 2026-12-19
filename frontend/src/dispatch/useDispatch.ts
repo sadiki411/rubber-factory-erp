@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError, apiFetch } from '../api/client'
 import type { Board, Command, Reply, Send } from './types'
 import { employeeLabels } from './format'
+import { nextShiftRefresh } from './shift'
 
 const url = '/api/dispatch/'
 
@@ -30,7 +31,7 @@ export function useDispatch(manager: boolean, readOnly: boolean, onSuccess: (res
     queryFn: ({ signal }) => apiFetch<Board>(url, { signal }),
     select: employeeLabels,
     refetchOnWindowFocus: true,
-    refetchInterval: 30_000,
+    refetchInterval: current => current.state.error ? 30_000 : nextShiftRefresh(current.state.data),
     retry: false,
   })
   const sending = useRef(false)
@@ -52,9 +53,7 @@ export function useDispatch(manager: boolean, readOnly: boolean, onSuccess: (res
       setUncertain(undefined)
       void client.invalidateQueries({ queryKey: ['dispatch', 'management'] })
       const updated = await query.refetch()
-      const row = updated.data?.logs.find(log => log.id === result.log_id)
-      setNotice(result.auto_paused || (row?.auto_paused && row.status === 'PAUSED')
-        ? '已过下班时间，已自动暂停。加班可在最近记录中更正。' : request.message)
+      setNotice(request.message)
       onSuccess(result, updated.isError ? undefined : updated.data)
     } catch (e) {
       if (e instanceof ApiError && e.status >= 400 && e.status < 500) {

@@ -2,7 +2,7 @@ import { FullscreenExitOutlined, FullscreenOutlined, LogoutOutlined, PlusCircleF
 import { useQueryClient } from '@tanstack/react-query'
 import { Modal } from 'antd'
 import { useEffect, useState } from 'react'
-import { ChooseRoute, People, Start, type Panel } from './Actions'
+import { ChooseRoute, People, Resume, Start, type Panel } from './Actions'
 import { DispatchAudit, DispatchReport } from './DispatchReport'
 import { beijingTime, steps } from './format'
 import { ProductCard } from './ProductCard'
@@ -21,7 +21,7 @@ interface Props {
 const screens = {
   manual: '现场派工', machine: '品检机', records: '最近记录', recovery: '去向与恢复', report: '时效与良率', audit: '操作留痕',
 }
-const titles = { route: '选下一步', temporary: '选返工产品', start: '确认安排', edit: '更正记录', void: '撤回这条记录？', restore: '恢复这条记录？', logout: '退出登录？' }
+const titles = { route: '选下一步', temporary: '选返工产品', start: '确认安排', resume: '确认加班', edit: '更正记录', void: '撤回这条记录？', restore: '恢复这条记录？', logout: '退出登录？' }
 
 function FullScreen() {
   const [full, setFull] = useState(!!document.fullscreenElement)
@@ -72,9 +72,16 @@ export default function DispatchPage({ manager, readOnly, onLogout }: Props) {
   const active = logs.filter(log => log.status === 'ACTIVE')
   const current = active.filter(log => machine ? log.process === 'MACHINE' :
     log.process !== 'MACHINE' && (selected ? log.employee_id === selected : log.id === latest))
+  // Only the server can distinguish an outstanding pause from a segment already continued.
+  const runningKeys = new Set(current.map(log => log.source.key))
+  const paused = machine ? logs.filter(log => log.machine_pending && log.process === 'MACHINE'
+    && log.status === 'PAUSED' && log.source.stage === 'MACHINE' && !log.source.archived && !runningKeys.has(log.source.key)) : []
+  const occupied = new Set([...runningKeys, ...paused.map(log => log.source.key)])
+  const waiting = machine ? board.sources.filter(s => !occupied.has(s.key)) : board.sources
   const chosen = board.employees.find(e => e.id === selected)
   const products = board.sources.filter(s => s.group === 'PRODUCT')
-  const shared = { manager, send, open, readOnly }
+  const shared = { board, manager, send, open, readOnly }
+  const refreshError = (query.error || query.isPaused) && <div className="dp-alert" role="alert">刷新失败，显示上次读取结果。请联网后刷新再操作。</div>
   const feedback = uncertain
     ? <div role="alert" className="dp-alert">网络中断，结果还没确认。请核对刚才的操作，不要重复派工。
       <button disabled={busy} onClick={retry}>用原请求重试</button></div>
@@ -97,8 +104,7 @@ export default function DispatchPage({ manager, readOnly, onLogout }: Props) {
           {screens[k]}
         </button>)}
     </nav>
-    {(query.error || query.isPaused) && <div className="dp-alert" role="alert">刷新失败，显示上次读取结果。请联网后刷新再操作。</div>}
-    {!panel && feedback}
+    {!panel && <>{refreshError}{feedback}</>}
     <fieldset disabled={busy || !!uncertain || !!query.error || query.isPaused}>
       {(screen === 'manual' || machine) && <>
         {!machine && !readOnly && <section>
@@ -115,24 +121,30 @@ export default function DispatchPage({ manager, readOnly, onLogout }: Props) {
           <Records logs={current} {...shared} />
         </section>}
         {machine && !!current.length && <p className="dp-callout">换规格 · 点下面的产品开始，自动结束上一项机检。</p>}
+        {!!paused.length && <section className="dp-paused">
+          <h2>已暂停的机检任务</h2>
+          <Records logs={paused} {...shared} />
+        </section>}
         {!machine && !readOnly && <div className="dp-split dp-hint">
           <h2><i>2</i> {chosen ? '给' + chosen.name + '选产品' : '点产品，选工序'}</h2>
           {chosen && <button onClick={() => setSelected(undefined)}>取消选人</button>}
         </div>}
-        <Queue sources={board.sources} machine={machine} {...shared} />
+        <Queue sources={waiting} machine={machine} {...shared} />
       </>}
       {screen === 'records' && <Records logs={logs} history {...shared} />}
       {screen === 'recovery' && <Queue sources={board.sources} recovery {...shared} />}
       {manager && screen === 'report' && <DispatchReport />}
       {manager && screen === 'audit' && <DispatchAudit />}
     </fieldset>
-    {panel && <Modal open centered width={panel.kind === 'temporary' ? 970 : 590} footer={null} closable={false}
+    {panel && <Modal open centered width={panel.kind === 'temporary' ? 970 : panel.kind === 'edit' ? 710 : 590} footer={null} closable={false}
+      styles={{ container: { background: '#ffffff' }, mask: { background: 'rgba(15,33,29,0.55)' } }}
       mask={{ closable: false }} keyboard={!busy && !uncertain} onCancel={() => open()}
       title={<div className="dp dp-split">
         <button disabled={busy || !!uncertain} onClick={() => open(panel.kind === 'start' && panel.temporary ? { kind: 'temporary' } : undefined)}>返回</button>
         <h2>{titles[panel.kind]}</h2>
       </div>}>
       <div className="dp dp-modal">
+        {refreshError}
         {feedback}
         <fieldset disabled={busy || !!uncertain || !!query.error || query.isPaused}>
           {panel.kind === 'temporary' && <div className="dp-grid">
@@ -142,6 +154,7 @@ export default function DispatchPage({ manager, readOnly, onLogout }: Props) {
             </button>)}
           </div>}
           {panel.kind === 'start' && <Start panel={panel} board={board} active={active} selected={chosen?.id} send={send} />}
+          {panel.kind === 'resume' && <Resume log={panel.log} board={board} send={send} />}
           {panel.kind === 'route' && <ChooseRoute source={panel.source} send={send} />}
           {panel.kind === 'edit' && <RecordEditor log={panel.log} board={board} manager={manager} send={send} />}
           {(panel.kind === 'void' || panel.kind === 'restore') && <div className="dp-stack">

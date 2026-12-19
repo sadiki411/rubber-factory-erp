@@ -41,7 +41,7 @@ def _metric(log, *, by_order=False, by_employee=False):
         "specification": log.product.specification, "material": log.product.material,
         "order_id": order.pk if order else None, "order_no": order.order_no if order else "",
         "item_no": order.item_no if order else "", "employee_id": worker.pk if worker else None,
-        "employee_name": worker.name if worker else "",
+        "employee_name": worker.name if worker else "", "employee_no": worker.employee_no if worker else "",
         "seconds": dict.fromkeys(WorkLog.Process.values, 0), "total_seconds": 0,
         "output": None, "per_hour": None, "note": "", "yield_percent": None, "combined": False,
     }

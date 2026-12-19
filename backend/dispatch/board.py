@@ -11,20 +11,35 @@ def staff():
 
 
 def default_stage(src):
-    if src["group"] in ("PRODUCT", "RETURN"):
-        return Stage.MANUAL
-    if src["whole_mold"] != "NOT_REQUIRED":
+    # The product's mode is a suggestion when choosing a route, never a
+    # decision to take a new job off the tablet.
+    if src["group"] not in ("PRODUCT", "RETURN") and src["whole_mold"] == "REQUIRED":
         return Stage.WHOLE
-    return Stage.CHOOSE if src["mode"] == "UNSET" else Stage(src["mode"])
+    return Stage.MANUAL
 
 
 def sources_by_key():
     decisions = {s.key: s for s in SourceState.objects.all()}
+    # An old default could start a machine or whole-mold clock before the
+    # first explicit route. Keep an unfinished clock on its original side.
+    # Newest first, including done/void, so an old pause cannot reappear.
+    previous = {}
+    for key, product, customer, order, process, status in WorkLog.objects.filter(
+        temporary=False, process__in=[WorkLog.Process.WHOLE, WorkLog.Process.MACHINE],
+    ).exclude(source_key__in=SourceState.objects.values("key")).values_list(
+        "source_key", "product_id", "customer", "order_id", "process", "status",
+    ):
+        previous.setdefault((key, product, customer, order), (process, status))
     result = {}
     for row in catalog():
         state = decisions.get(row["key"])
-        row.update(stage=state.stage if state else default_stage(row),
-                   version=state.version if state else 0)
+        stage = state.stage if state else default_stage(row)
+        if not state and stage == Stage.MANUAL and row["group"] not in ("PRODUCT", "RETURN"):
+            identity = (row["key"], row["product_id"], row["customer"], row["order_id"])
+            process, status = previous.get(identity, (None, None))
+            if status in (WorkLog.Status.ACTIVE, WorkLog.Status.PAUSED):
+                stage = Stage(process)
+        row.update(stage=stage, version=state.version if state else 0)
         result[row["key"]] = row
     return result
 
@@ -83,6 +98,26 @@ def board(manager):
     rows = log_query()
     if not manager:
         rows = rows.exclude(status="VOID").exclude(process="MACHINE")
-    data = [public_log(row, source_for_log(row, items), now) for row in rows]
+    data, machines = [], set()
+    for row in rows:
+        src = source_for_log(row, items)
+        record = public_log(row, src, now)
+        # WorkLog is ordered by latest start, then latest id. A later resume,
+        # finish or void supersedes the old pause without changing its history.
+        record["machine_pending"] = False
+        if row.process == WorkLog.Process.MACHINE and not row.temporary:
+            record["machine_pending"] = (
+                row.source_key not in machines and src["stage"] == Stage.MACHINE
+                and record["status"] == WorkLog.Status.PAUSED and not src.get("archived")
+            )
+            machines.add(row.source_key)
+        data.append(record)
+    employees = [
+        {"id": employee.pk, "name": employee.name, "employee_no": employee.employee_no,
+         "work_end_time": employee.work_schedule()[1].strftime("%H:%M")}
+        for employee in staff().only(
+            "id", "name", "employee_no", "work_start_time", "work_end_time", "lunch_start_time", "lunch_end_time",
+        )
+    ]
     return {"now": iso(now), "sources": list(items.values()), "logs": data,
-            "employees": list(staff().values("id", "name", "employee_no"))}
+            "employees": employees}

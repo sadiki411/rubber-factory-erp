@@ -1,7 +1,7 @@
 export type Step = 'WHOLE' | 'CHECK' | 'TRIM' | 'REWORK' | 'MACHINE'
 export type Stage = 'WHOLE' | 'CHOOSE' | 'MANUAL' | 'MACHINE' | 'SKIP' | 'DONE'
 export type Customer = 'A' | 'C'
-export type Employee = { id: number; name: string; employee_no?: string }
+export type Employee = { id: number; name: string; employee_no?: string; work_end_time?: string }
 
 export interface Source {
   key: string
@@ -45,6 +45,7 @@ export interface WorkLog {
   notes: string
   overtime: boolean
   auto_paused: boolean
+  machine_pending?: boolean
 }
 
 export interface Board {
@@ -56,8 +57,9 @@ export interface Board {
 
 export type Command =
   | { action: 'route'; source_key: string; version: number; stage: Stage | 'RESET' }
-  | { action: 'start'; source_key: string; version: number; employee_id: number | null; process: Step; temporary?: boolean }
-  | { action: 'pause' | 'finish' | 'void' | 'restore' | 'resume' | 'reopen'; log_id: number; version: number }
+  | { action: 'start'; source_key: string; version: number; employee_id: number | null; process: Step; temporary?: boolean; overtime?: boolean }
+  | { action: 'resume' | 'reopen'; log_id: number; version: number; overtime?: boolean }
+  | { action: 'pause' | 'finish' | 'void' | 'restore'; log_id: number; version: number }
   | { action: 'edit'; log_id: number; version: number; employee_id: number | null; process: Step; source_key: string;
       started_at: string; ended_at: string | null; overtime: boolean; notes: string }
 
@@ -80,6 +82,7 @@ export interface Metric {
   material: string
   employee_id: number | null
   employee_name: string
+  employee_no?: string
   seconds: Record<Step, number>
   total_seconds: number
   output: number | null
@@ -99,8 +102,7 @@ export interface AuditEvent {
   at: string
   action: string
   actor: string
-  log_id: number | null
-  source_key: string
+  source_label: string
   before: Record<string, unknown>
   after: Record<string, unknown>
 }
