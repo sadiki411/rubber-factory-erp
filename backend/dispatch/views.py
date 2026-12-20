@@ -9,7 +9,8 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from erp.permissions import (
-    CanManageBusiness, READ_ONLY_WRITE_MESSAGE, can_manage_business, is_dispatch_tablet, is_read_only_user,
+    CanManageBusiness, READ_ONLY_WRITE_MESSAGE, can_manage_business, is_dispatch_readonly, is_dispatch_tablet,
+    is_read_only_user,
 )
 from .audit import audit_rows
 from .board import board, log_query
@@ -21,6 +22,8 @@ from .services import dispatch
 class BoardAccess(BasePermission):
     def has_permission(self, request, view):
         user = request.user
+        if is_dispatch_readonly(user):
+            return user.is_active
         if request.method not in SAFE_METHODS and is_read_only_user(user):
             raise PermissionDenied(READ_ONLY_WRITE_MESSAGE)
         return bool(user.is_authenticated and user.is_active

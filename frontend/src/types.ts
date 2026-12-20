@@ -6,6 +6,7 @@ export interface User {
   display_name?: string
   read_only?: boolean
   dispatch_only?: boolean
+  dispatch_readonly?: boolean
   can_manage_business?: boolean
 }
 

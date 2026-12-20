@@ -17,7 +17,7 @@ const movementColor: Record<string, string> = {
   PUTAWAY: 'green', MOVE: 'blue', LOAD_MACHINE: 'blue', SEND_OUT: 'orange',
 }
 
-export function MoldDetailPage() {
+export function MoldDetailPage({ readOnly = false }: { readOnly?: boolean }) {
   const { id = '' } = useParams()
   const navigate = useNavigate()
   const [action, setAction] = useState<MoldAction>()
@@ -42,7 +42,7 @@ export function MoldDetailPage() {
       <PageTitle
         title={moldCode(mold)}
         description={`${model?.code || '-'} · ${model?.product_name || model?.name || '-'}`}
-        extra={<Space wrap><Button icon={<EditOutlined />} onClick={() => setEditing(true)}>编辑资料</Button><Button danger loading={deleting} icon={<DeleteOutlined />} onClick={() => confirmDelete(mold, { onSuccess: () => navigate('/molds', { replace: true }) })}>删除误录记录</Button></Space>}
+        extra={!readOnly && <Space wrap><Button icon={<EditOutlined />} onClick={() => setEditing(true)}>编辑资料</Button><Button danger loading={deleting} icon={<DeleteOutlined />} onClick={() => confirmDelete(mold, { onSuccess: () => navigate('/molds', { replace: true }) })}>删除误录记录</Button></Space>}
       />
 
       <Row gutter={[20, 20]}>
@@ -53,7 +53,7 @@ export function MoldDetailPage() {
               <Typography.Title level={3}>{moldLocation(mold)}</Typography.Title>
               <Typography.Text type="secondary">状态更新于 {mold.status_changed_at ? dayjs(mold.status_changed_at).format('YYYY-MM-DD HH:mm') : '-'}</Typography.Text>
             </div>
-            <div className="detail-actions"><Space wrap>{actions}</Space></div>
+            {!readOnly && <div className="detail-actions"><Space wrap>{actions}</Space></div>}
           </Card>
           <Card className="detail-card" title="模具资料">
             <Descriptions column={{ xs: 1, sm: 2 }}>

@@ -7,21 +7,32 @@ from rest_framework.permissions import BasePermission, SAFE_METHODS
 READ_ONLY_GROUP_NAME = "GPT只读测试"
 BUSINESS_MANAGER_GROUP_NAME = "ERP经营与绩效管理"
 TABLET_GROUP_NAME = "品检派工平板"
+DISPATCH_READONLY_GROUP_NAME = "品检派工与现场只读"
 READ_ONLY_WRITE_MESSAGE = "此账号为只读测试账号，只能查看数据，不能新增、修改或删除。"
 
 
 def is_read_only_user(user) -> bool:
-    """Return whether an authenticated user belongs to the ERP read-only group."""
+    """All ordinary business writes must stay closed for dispatch readers."""
 
     return bool(
         user
         and user.is_authenticated
-        and user.groups.filter(name=READ_ONLY_GROUP_NAME).exists()
+        and (user.groups.filter(name=READ_ONLY_GROUP_NAME).exists() or is_dispatch_readonly(user))
     )
 
 
 def is_dispatch_tablet(user):
     return bool(user and user.is_authenticated and user.groups.filter(name=TABLET_GROUP_NAME).exists())
+
+
+def is_dispatch_reader_member(user):
+    return bool(user and user.is_authenticated and user.groups.filter(name=DISPATCH_READONLY_GROUP_NAME).exists())
+
+
+def is_dispatch_readonly(user):
+    """The restricted tablet and the legacy read-only role both take precedence."""
+    return (is_dispatch_reader_member(user)
+            and not user.groups.filter(name__in=[TABLET_GROUP_NAME, READ_ONLY_GROUP_NAME]).exists())
 
 
 class TabletBoundary:
@@ -45,7 +56,9 @@ class TabletBoundary:
         if not request.user.is_authenticated:
             return
         tablet = is_dispatch_tablet(request.user)
-        if request.session.get("dispatch_only") and not tablet:
+        reader = is_dispatch_reader_member(request.user)
+        if ((request.session.get("dispatch_only") and not tablet)
+                or (request.session.get("dispatch_readonly") and not reader)):
             from django.contrib.auth import logout
             logout(request)
             if route != "auth-session":
@@ -53,6 +66,11 @@ class TabletBoundary:
         if tablet and route not in self.allowed:
             return JsonResponse({"detail": "此账号仅可使用品检派工。",
                                  "code": "business_management_required"}, status=403)
+        # Even non-DRF views cannot bypass this boundary. Only the resolved
+        # board route may receive a business write, subject to BoardAccess.
+        if reader and (request.resolver_match.app_name == "admin" or route in {"schema", "swagger-ui"}
+                       or (request.method not in SAFE_METHODS and route != "dispatch-board")):
+            return JsonResponse({"detail": "此账号仅可操作后道派工，其他现场业务只读。"}, status=403)
 
 
 def can_manage_business(user) -> bool:

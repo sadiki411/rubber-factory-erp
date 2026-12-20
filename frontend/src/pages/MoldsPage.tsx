@@ -25,7 +25,7 @@ function actionItems(mold: MoldAsset) {
   return items
 }
 
-export function MoldsPage() {
+export function MoldsPage({ readOnly = false }: { readOnly?: boolean }) {
   const navigate = useNavigate()
   const screens = Grid.useBreakpoint()
   const mobile = !screens.md
@@ -64,7 +64,7 @@ export function MoldsPage() {
     { title: '当前位置 / 去向', key: 'location', width: 220, render: (_, record) => <strong>{moldLocation(record)}</strong> },
     { title: '更新时间', dataIndex: 'status_changed_at', key: 'updated', width: 170, render: (value) => value ? new Date(value).toLocaleString('zh-CN') : '-' },
     {
-      title: '操作', key: 'actions', fixed: 'right', width: 80,
+      title: '操作', key: 'actions', fixed: 'right', width: 80, hidden: readOnly,
       render: (_, record) => <Dropdown trigger={['click']} menu={{ items: actionItems(record), onClick: ({ key }) => onMenu(record, key) }}><Button type="text" icon={<MoreOutlined />} aria-label="更多操作" /></Dropdown>,
     },
   ]
@@ -74,7 +74,7 @@ export function MoldsPage() {
       <PageTitle
         title="模具台账"
         description="每副实物模具独立建档，同型号的多副模具也能分别追踪。"
-        extra={<Button type="primary" icon={<PlusOutlined />} onClick={() => { setEditing(undefined); setFormOpen(true) }}>新增模具</Button>}
+        extra={!readOnly && <Button type="primary" icon={<PlusOutlined />} onClick={() => { setEditing(undefined); setFormOpen(true) }}>新增模具</Button>}
       />
       <Card className="filter-card">
         <div className="filter-row">
@@ -110,9 +110,9 @@ export function MoldsPage() {
                 <div className="record-card-heading"><Typography.Title level={4}>{moldCode(mold)}</Typography.Title><StatusTag status={mold.status} /></div>
                 <Typography.Text>{moldModelOf(mold)?.code} · {moldModelOf(mold)?.product_name}</Typography.Text>
                 <div className="record-location"><span>当前位置 / 去向</span><strong>{moldLocation(mold)}</strong></div>
-                <Dropdown trigger={['click']} menu={{ items: actionItems(mold), onClick: ({ key, domEvent }) => { domEvent.stopPropagation(); onMenu(mold, key) } }}>
+                {!readOnly && <Dropdown trigger={['click']} menu={{ items: actionItems(mold), onClick: ({ key, domEvent }) => { domEvent.stopPropagation(); onMenu(mold, key) } }}>
                   <Button block onClick={(event) => event.stopPropagation()}>模具操作 <MoreOutlined /></Button>
-                </Dropdown>
+                </Dropdown>}
               </Card>
             </List.Item>
           )}

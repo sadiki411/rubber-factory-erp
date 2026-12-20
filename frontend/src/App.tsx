@@ -1,9 +1,9 @@
 import { Alert, Button, Modal, Result, Skeleton } from 'antd'
 import { type QueryClient, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
+import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { lazy, Suspense, useEffect } from 'react'
 import { authApi, ApiError } from './api/client'
-import { BUSINESS_ACCESS_DENIED, canManageBusiness } from './access'
+import { BUSINESS_ACCESS_DENIED, canDispatchAndBrowse, canManageBusiness } from './access'
 import { AppShell } from './components/AppShell'
 import { LoginPage } from './pages/LoginPage'
 import type { SessionResponse } from './types'
@@ -35,7 +35,7 @@ const sessionKey = ['session'] as const
 
 function sessionScope(session?: SessionResponse) {
   const user = session?.authenticated ? session.user : undefined
-  return user ? `${user.id}:${Boolean(user.read_only)}:${canManageBusiness(user)}:${Boolean(user.dispatch_only)}` : 'anonymous'
+  return user ? [user.id, !!user.read_only, canManageBusiness(user), !!user.dispatch_only, canDispatchAndBrowse(user)].join(':') : 'anonymous'
 }
 
 function clearSessionData(queryClient: QueryClient) {
@@ -51,6 +51,7 @@ function BusinessForbidden() {
 
 export function App() {
   const location = useLocation()
+  const navigate = useNavigate()
   const queryClient = useQueryClient()
   const moldRackPath = /^\/mold-rack\/slots\/[^/]+\/?$/.test(location.pathname)
   const inventoryLocationPath = /^\/inventory\/locations\/[^/]+\/?$/.test(location.pathname)
@@ -131,6 +132,7 @@ export function App() {
   }
 
   const manageBusiness = canManageBusiness(sessionQuery.data.user)
+  const dispatchAndBrowse = canDispatchAndBrowse(sessionQuery.data.user)
   if (sessionQuery.data.user?.dispatch_only) {
     return <Suspense fallback={<div className="route-loading"><Skeleton active /></div>}>
       <Routes>
@@ -143,8 +145,13 @@ export function App() {
   return (
     <Suspense fallback={<div className="route-loading"><Skeleton active /></div>}>
       <Routes>
+        {dispatchAndBrowse && <>
+          <Route index element={<Navigate to="/dispatch" replace />} />
+          <Route path="dispatch" element={<DispatchPage key={sessionScope(sessionQuery.data)} manager={false}
+            readOnly={false} onLogout={logout} onBrowse={() => navigate('/operations')} />} />
+        </>}
         <Route element={<AppShell key={sessionScope(sessionQuery.data)} user={sessionQuery.data.user} onLogout={logout} />}>
-          <Route index element={<OperationsPage />} />
+          {!dispatchAndBrowse && <Route index element={<OperationsPage />} />}
           <Route path="mold-search" element={<DashboardPage />} />
           <Route path="product-specifications" element={<ProductSpecificationsPage />} />
           <Route path="orders" element={<OrdersPage />} />
@@ -158,14 +165,14 @@ export function App() {
           <Route path="quality" element={<QualityPage />} />
           {manageBusiness && <Route path="dispatch" element={<DispatchPage manager readOnly={false} />} />}
           <Route path="analytics" element={manageBusiness ? <AnalyticsPage /> : <BusinessForbidden />} />
-          <Route path="molds" element={<MoldsPage />} />
-          <Route path="molds/:id" element={<MoldDetailPage />} />
-          <Route path="racks" element={<RacksPage />} />
+          <Route path="molds" element={<MoldsPage readOnly={dispatchAndBrowse} />} />
+          <Route path="molds/:id" element={<MoldDetailPage readOnly={dispatchAndBrowse} />} />
+          <Route path="racks" element={<RacksPage readOnly={dispatchAndBrowse} />} />
           <Route path="inventory" element={<InventoryPage />} />
           <Route path="inventory/locations/:locationCode" element={<InventoryLocationPage />} />
-          <Route path="mold-rack/slots/:slotId" element={<MoldRackLocationPage />} />
-          <Route path="rack-config" element={<RackConfigPage />} />
-          <Route path="imports" element={<ImportPage />} />
+          <Route path="mold-rack/slots/:slotId" element={<MoldRackLocationPage readOnly={dispatchAndBrowse} />} />
+          <Route path="rack-config" element={dispatchAndBrowse ? <Navigate to="/racks" replace /> : <RackConfigPage />} />
+          <Route path="imports" element={dispatchAndBrowse ? <Navigate to="/molds" replace /> : <ImportPage />} />
           <Route path="404" element={<Result status="404" title="页面不存在" extra={<Button type="primary" href="/">返回工作台</Button>} />} />
           <Route path="*" element={<Navigate to="/404" replace />} />
         </Route>

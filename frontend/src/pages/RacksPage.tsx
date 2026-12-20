@@ -27,7 +27,7 @@ function slotLabelDescription(slot: RackSlot) {
   ].filter(Boolean).join(' · ')
 }
 
-export function RacksPage() {
+export function RacksPage({ readOnly = false }: { readOnly?: boolean }) {
   const navigate = useNavigate()
   const location = useLocation()
   const { message } = App.useApp()
@@ -158,7 +158,7 @@ export function RacksPage() {
             enterButton="在货架中定位"
             placeholder="输入模具编号或型号"
           />
-          <Button icon={<PrinterOutlined />} onClick={() => setPrintOpen(true)}>打印库位标签</Button>
+          {!readOnly && <Button icon={<PrinterOutlined />} onClick={() => setPrintOpen(true)}>打印库位标签</Button>}
         </div>
       </Card>
 
@@ -174,19 +174,20 @@ export function RacksPage() {
         {layoutQuery.isError ? (
           <Alert type="error" showIcon title="货架布局读取失败" description={(layoutQuery.error as Error).message} />
         ) : current && (current.configured === false || current.is_configured === false) ? (
-          <Empty description={`${current.code} 尚未配置`}><Button type="primary" onClick={() => navigate('/rack-config')}>前往配置</Button></Empty>
+          <Empty description={`${current.code} 尚未配置`}>{!readOnly && <Button type="primary" onClick={() => navigate('/rack-config')}>前往配置</Button>}</Empty>
         ) : layoutQuery.isLoading ? <Skeleton active /> : (
           <RackDiagram
             layout={layoutQuery.data}
             highlightMoldId={highlightMoldId}
             onMoldClick={(id) => {
+              if (readOnly) return navigate(`/molds/${id}`)
               setManagedMoldId(id)
               setManagedAction(undefined)
               setEditingManagedMold(false)
             }}
-            onEmptySlotClick={setTargetSlot}
-            onCapacityChange={(zone, capacity) => capacityMutation.mutate({ zone, capacity })}
-            onStackingChange={(zone, enabled) => stackingMutation.mutate({ zone, enabled })}
+            onEmptySlotClick={readOnly ? undefined : setTargetSlot}
+            onCapacityChange={readOnly ? undefined : (zone, capacity) => capacityMutation.mutate({ zone, capacity })}
+            onStackingChange={readOnly ? undefined : (zone, enabled) => stackingMutation.mutate({ zone, enabled })}
           />
         )}
       </Card>

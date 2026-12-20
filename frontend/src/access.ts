@@ -15,5 +15,10 @@ export function useCanManageBusiness() {
 export const BUSINESS_ACCESS_DENIED = 'erp-business-access-denied'
 
 export function canManageBusiness(user?: User) {
-  return user?.can_manage_business === true && !user.read_only && !user.dispatch_only
+  return user?.can_manage_business === true && !user.read_only && !user.dispatch_only && !user.dispatch_readonly
+}
+
+// The server withholds this capability if a stricter group also applies.
+export function canDispatchAndBrowse(user?: User) {
+  return user?.dispatch_readonly === true && user.read_only === true && !user.dispatch_only
 }

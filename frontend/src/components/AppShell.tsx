@@ -17,7 +17,7 @@ import { Alert, Avatar, Button, Drawer, Dropdown, Grid, Layout, Menu, Space, Tag
 import { useMemo, useState } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router-dom'
 import type { User } from '../types'
-import { BusinessAccessContext, canManageBusiness, ReadOnlyContext } from '../access'
+import { BusinessAccessContext, canDispatchAndBrowse, canManageBusiness, ReadOnlyContext } from '../access'
 
 const { Header, Sider, Content } = Layout
 
@@ -50,6 +50,7 @@ export function AppShell({ user, onLogout }: Props) {
   const desktop = !!screens.lg
   const [drawerOpen, setDrawerOpen] = useState(false)
   const canViewAnalytics = canManageBusiness(user)
+  const dispatchAndBrowse = canDispatchAndBrowse(user)
   const selectedKey = useMemo(() => {
     if (location.pathname.startsWith('/order-overview/')) return '/orders'
     const item = [...menuItems].reverse().find((entry) => entry.key === '/' ? location.pathname === '/' : location.pathname.startsWith(entry.key))
@@ -61,12 +62,12 @@ export function AppShell({ user, onLogout }: Props) {
       mode="inline"
       selectedKeys={[selectedKey]}
       items={[
-        { type: 'group', label: '工作台', children: menuItems.filter((item) => ['/', '/operations', '/mold-search'].includes(item.key)) },
+        { type: 'group', label: '工作台', children: menuItems.filter((item) => (!dispatchAndBrowse && item.key === '/') || ['/operations', '/mold-search'].includes(item.key)) },
         { type: 'group', label: '订单与生产', children: menuItems.filter((item) => ['/orders', '/production'].includes(item.key)) },
-        { type: 'group', label: '品检与出货', children: menuItems.filter((item) => item.key === '/quality' || (canViewAnalytics && item.key === '/dispatch')) },
+        { type: 'group', label: '品检与出货', children: menuItems.filter((item) => item.key === '/quality' || ((canViewAnalytics || dispatchAndBrowse) && item.key === '/dispatch')) },
         { type: 'group', label: '库存与模具', children: menuItems.filter((item) => ['/inventory', '/molds', '/racks'].includes(item.key)) },
         { type: 'group', label: canViewAnalytics ? '资料与分析' : '资料', children: menuItems.filter((item) => item.key === '/product-specifications' || (canViewAnalytics && item.key === '/analytics')) },
-        { type: 'group', label: '设置', children: menuItems.filter((item) => ['/rack-config', '/imports'].includes(item.key)) },
+        dispatchAndBrowse ? null : { type: 'group', label: '设置', children: menuItems.filter((item) => ['/rack-config', '/imports'].includes(item.key)) },
       ]}
       onClick={({ key }) => {
         navigate(key)
@@ -106,7 +107,9 @@ export function AppShell({ user, onLogout }: Props) {
         <Header className="app-header">
           <Space>
             {!desktop && <Button type="text" className="mobile-nav-button" icon={<MenuOutlined />} onClick={() => setDrawerOpen(true)} aria-label="打开导航" />}
-            {!desktop && <Typography.Text strong>橡胶工厂 ERP</Typography.Text>}
+            {dispatchAndBrowse
+              ? <Button type="primary" size="large" onClick={() => navigate('/dispatch', { replace: true })}>回到派工</Button>
+              : !desktop && <Typography.Text strong>橡胶工厂 ERP</Typography.Text>}
           </Space>
           <Dropdown
             trigger={['click']}
@@ -123,7 +126,9 @@ export function AppShell({ user, onLogout }: Props) {
           </Dropdown>
         </Header>
         <Content className="app-content">
-          {user?.read_only && <Alert banner showIcon type="info" message="当前为只读测试账号，可查看获准的业务资料。" />}
+          {user?.read_only && <Alert banner showIcon type="info" title={dispatchAndBrowse
+            ? '这里仅可查看。要安排工作，请点「回到派工」。'
+            : '当前为只读测试账号，可查看获准的业务资料。'} />}
           <BusinessAccessContext value={canViewAnalytics}><Outlet /></BusinessAccessContext>
         </Content>
       </Layout>

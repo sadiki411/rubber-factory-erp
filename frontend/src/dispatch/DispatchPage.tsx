@@ -1,4 +1,4 @@
-import { FullscreenExitOutlined, FullscreenOutlined, LogoutOutlined, PlusCircleFilled, ReloadOutlined } from '@ant-design/icons'
+import { FullscreenExitOutlined, FullscreenOutlined, LogoutOutlined, PlusCircleFilled, ReloadOutlined, SearchOutlined } from '@ant-design/icons'
 import { useQueryClient } from '@tanstack/react-query'
 import { Modal } from 'antd'
 import { useEffect, useState } from 'react'
@@ -17,6 +17,7 @@ interface Props {
   manager: boolean
   readOnly: boolean
   onLogout?: () => Promise<void>
+  onBrowse?: () => void
 }
 
 const screens = {
@@ -42,7 +43,7 @@ function FullScreen() {
   }}>{full ? <><FullscreenExitOutlined />退出全屏</> : <><FullscreenOutlined />全屏</>}</button>
 }
 
-export default function DispatchPage({ manager, readOnly, onLogout }: Props) {
+export default function DispatchPage({ manager, readOnly, onLogout, onBrowse }: Props) {
   const [screen, setScreen] = useState<keyof typeof screens>('manual')
   const [customer, setCustomer] = useState<CustomerFilter>('AC')
   const [selected, setSelected] = useState<number>()
@@ -68,11 +69,13 @@ export default function DispatchPage({ manager, readOnly, onLogout }: Props) {
   }
   const board = query.data
   const refresh = () => void client.invalidateQueries({ queryKey: ['dispatch'] })
+  const browse = onBrowse && <button onClick={onBrowse} disabled={busy || !!uncertain}><SearchOutlined />查资料</button>
   if (denied(query.error) || !board) return <div className="dp dp-stack">
     <h1>品检派工</h1>
     {query.error || query.isPaused
       ? <><p role="alert">{query.error?.message || '网络已断开，请先联网'}</p><button onClick={refresh}>重新读取</button></>
       : <p>正在读取派工…</p>}
+    {browse}
     {onLogout && <button onClick={() => void onLogout()}>退出登录</button>}
   </div>
   const machine = manager && screen === 'machine'
@@ -104,6 +107,7 @@ export default function DispatchPage({ manager, readOnly, onLogout }: Props) {
     <header className="dp-heading">
       <div><h1>品检派工</h1><small>更新于 {beijingTime(board.now)}</small></div>
       <div className="dp-tools">
+        {browse}
         <button onClick={refresh} disabled={query.isFetching}><ReloadOutlined spin={query.isFetching} />刷新</button>
         <FullScreen />
         {onLogout && <button onClick={() => open({ kind: 'logout' })}><LogoutOutlined />退出</button>}

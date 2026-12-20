@@ -1,0 +1,54 @@
+name: Provision the dispatch tablet account
+on:
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: provision-dispatch-tablet
+  cancel-in-progress: false
+jobs:
+  provision:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require healthy release and provision one new non-staff account
+        shell: bash
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          PROVISION: ${{ secrets.DISPATCH_TABLET_PROVISION_20261220 }}
+        run: |
+          set -euo pipefail
+          test -n "$PROVISION"
+          [[ "$DEPLOY_PATH" =~ ^[A-Za-z0-9_./-]+$ ]]
+          port="${DEPLOY_PORT:-22}"
+          [[ "$port" =~ ^[0-9]+$ ]]
+          umask 077
+          tmp="$(mktemp -d)"
+          trap 'rm -f "$tmp/key" "$tmp/known_hosts"; rmdir "$tmp"' EXIT
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$tmp/key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$tmp/known_hosts"
+          remote=(ssh -T -i "$tmp/key" -p "$port" -o BatchMode=yes -o StrictHostKeyChecking=yes
+            -o UserKnownHostsFile="$tmp/known_hosts" "$DEPLOY_USER@$DEPLOY_HOST")
+          "${remote[@]}" "DEPLOY_PATH='$DEPLOY_PATH' RELEASE_SHA='$GITHUB_SHA' bash -s" <<'CHECK'
+          set -euo pipefail
+          cd "$DEPLOY_PATH"
+          cmd=(docker compose)
+          if ! docker compose version >/dev/null 2>&1; then cmd=(docker-compose); fi
+          for service in backend web; do
+            id="$("${cmd[@]}" ps -q "$service")"
+            test "$(docker inspect --format '{{.State.Health.Status}}' "$id")" = healthy
+            test "$(docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$id")" = "$RELEASE_SHA"
+          done
+          CHECK
+          printf '%s' "$PROVISION" | "${remote[@]}" "set -eu
+          cd '$DEPLOY_PATH'
+          if docker compose version >/dev/null 2>&1; then
+            docker compose exec -T backend python manage.py create_dispatch_reader
+          else
+            docker-compose exec -T backend python manage.py create_dispatch_reader
+          fi"
