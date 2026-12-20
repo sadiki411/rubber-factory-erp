@@ -56,7 +56,7 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data
                     android:scheme="https"
-                    android:host="erp.qfylagent.org"
+                    android:host="erp.dxpolymer.com"
                     android:pathPrefix="/mold-rack/slots/" />
             </intent-filter>
         </activity>

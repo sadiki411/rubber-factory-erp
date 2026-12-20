@@ -9,15 +9,15 @@ public class WebPermissionPolicyTest {
     @Test
     public void grantsOnlyCameraToTheExactErpOrigin() {
         assertTrue(WebPermissionPolicy.canGrantCamera(
-            "https://erp.qfylagent.org/quality",
+            "https://erp.dxpolymer.com/quality",
             new String[]{WebPermissionPolicy.VIDEO_CAPTURE}
         ));
         assertFalse(WebPermissionPolicy.canGrantCamera(
-            "https://evil.erp.qfylagent.org/",
+            "https://evil.erp.dxpolymer.com/",
             new String[]{WebPermissionPolicy.VIDEO_CAPTURE}
         ));
         assertFalse(WebPermissionPolicy.canGrantCamera(
-            "http://erp.qfylagent.org/",
+            "http://erp.dxpolymer.com/",
             new String[]{WebPermissionPolicy.VIDEO_CAPTURE}
         ));
     }
@@ -25,13 +25,13 @@ public class WebPermissionPolicyTest {
     @Test
     public void rejectsMicrophoneAndMixedMediaRequests() {
         assertFalse(WebPermissionPolicy.canGrantCamera(
-            "https://erp.qfylagent.org/",
+            "https://erp.dxpolymer.com/",
             new String[]{"android.webkit.resource.AUDIO_CAPTURE"}
         ));
         assertFalse(WebPermissionPolicy.canGrantCamera(
-            "https://erp.qfylagent.org/",
+            "https://erp.dxpolymer.com/",
             new String[]{WebPermissionPolicy.VIDEO_CAPTURE, "android.webkit.resource.AUDIO_CAPTURE"}
         ));
-        assertFalse(WebPermissionPolicy.canGrantCamera("https://erp.qfylagent.org/", null));
+        assertFalse(WebPermissionPolicy.canGrantCamera("https://erp.dxpolymer.com/", null));
     }
 }

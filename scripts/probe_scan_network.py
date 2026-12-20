@@ -19,7 +19,7 @@ from urllib.request import HTTPCookieProcessor, Request, build_opener
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--url', default='https://erp.qfylagent.org')
+    parser.add_argument('--url', default='https://erp.dxpolymer.com')
     parser.add_argument('--cards', nargs='+', required=True)
     parser.add_argument('--samples', type=int, default=20)
     parser.add_argument('--timeout', type=float, default=10)
@@ -28,10 +28,10 @@ def main():
     args = parser.parse_args()
     site = args.url.rstrip('/')
     parsed = urlsplit(site)
-    if (parsed.hostname not in {'erp.qfylagent.org', 'localhost', '127.0.0.1'}
+    if (parsed.hostname not in {'erp.dxpolymer.com', 'localhost', '127.0.0.1'}
             or parsed.path or parsed.username or parsed.query or parsed.fragment
             or parsed.scheme not in {'http', 'https'}
-            or (parsed.hostname == 'erp.qfylagent.org' and parsed.scheme != 'https')
+            or (parsed.hostname == 'erp.dxpolymer.com' and parsed.scheme != 'https')
             or not 1 <= args.samples <= 1000):
         parser.error('Only the ERP or an isolated localhost server is allowed; samples 1..1000')
     cookies = http.cookiejar.CookieJar()

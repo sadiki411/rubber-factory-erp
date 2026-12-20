@@ -70,7 +70,7 @@ describe('QualityQrScanner', () => {
     /></App>)
 
     const input = screen.getByPlaceholderText(/K01-L01-P01/)
-    fireEvent.change(input, { target: { value: 'https://erp.qfylagent.org/inventory/locations/K09-L05-P02' } })
+    fireEvent.change(input, { target: { value: 'https://erp.dxpolymer.com/inventory/locations/K09-L05-P02' } })
     fireEvent.click(screen.getByRole('button', { name: /加入/ }))
 
     await waitFor(() => expect(onScan).toHaveBeenCalledWith('K09-L05-P02'))

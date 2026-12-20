@@ -7,7 +7,7 @@ vi.mock('antd', () => ({ QRCode: ({ value }: { value: string }) => <svg classNam
 describe('70x50 thermal location label', () => {
   it.each(['inventory', 'mold-rack'] as const)('uses the same page artwork for %s and retains the original barcode/QR identity', (kind) => {
     const code = 'J01-06-L01-A-P01'
-    const url = 'https://erp.qfylagent.org/mold-rack/slots/42'
+    const url = 'https://erp.dxpolymer.com/mold-rack/slots/42'
     const { container } = render(<ThermalLocationLabel kind={kind} code={code} detailUrl={url} />)
     expect(container.querySelector('.thermal-label-row')).toBeTruthy()
     expect(container.querySelector(`.${kind}-label-codes .inventory-code128`)).toHaveAttribute('aria-label', `条形码 ${code}`)
@@ -21,7 +21,7 @@ describe('70x50 thermal location label', () => {
 
   it('fits longer legacy location codes without truncation', () => {
     const code = 'J01-06-L01-A-P01-02'
-    const { container } = render(<ThermalLocationLabel kind="mold-rack" code={code} detailUrl="https://erp.qfylagent.org/mold-rack/slots/7" />)
+    const { container } = render(<ThermalLocationLabel kind="mold-rack" code={code} detailUrl="https://erp.dxpolymer.com/mold-rack/slots/7" />)
     const text = container.querySelector('.thermal-location-code text')!
     expect(text.textContent).toBe(code)
     expect(Number(text.getAttribute('font-size')) * 0.6 * code.length).toBeLessThanOrEqual(630.01)

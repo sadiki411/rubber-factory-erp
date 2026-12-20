@@ -131,8 +131,8 @@ if not match:
     fail("utils/config.js must define a literal ERP_BASE_URL")
 erp_url_text = match.group(1)
 erp_url = urlparse(erp_url_text)
-if erp_url_text != "https://erp.qfylagent.org" or erp_url.netloc != "erp.qfylagent.org":
-    fail("ERP_BASE_URL must be exactly https://erp.qfylagent.org")
+if erp_url_text != "https://erp.dxpolymer.com" or erp_url.netloc != "erp.dxpolymer.com":
+    fail("ERP_BASE_URL must be exactly https://erp.dxpolymer.com")
 module_paths = re.findall(r"\{\s*path:\s*['\"]([^'\"]+)['\"]", config_text)
 expected_module_paths = [
     "/",

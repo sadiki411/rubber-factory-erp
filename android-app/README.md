@@ -1,6 +1,6 @@
 # 东橡生产助手（Android）
 
-这是橡胶工厂 ERP 的原生 Android WebView 客户端，应用名称为“东橡生产助手”，包名为 `com.qvgro.erp`。它固定加载 `https://erp.qfylagent.org/`，适配 Android 8.0 及以上系统（`minSdk 26`），并以 Android 16（`targetSdk 36`）为目标版本。
+这是橡胶工厂 ERP 的原生 Android WebView 客户端，应用名称为“东橡生产助手”，包名为 `com.qvgro.erp`。它固定加载 `https://erp.dxpolymer.com/`，适配 Android 8.0 及以上系统（`minSdk 26`），并以 Android 16（`targetSdk 36`）为目标版本。
 
 ## 更新方式
 
@@ -14,9 +14,9 @@
 
 ## 安全边界
 
-- WebView只加载 `https://erp.qfylagent.org:443` 的页面和网络资源，禁止HTTP降级、混合内容、SSL错误绕过和第三方Cookie。
+- WebView只加载 `https://erp.dxpolymer.com:443` 的页面和网络资源，禁止HTTP降级、混合内容、SSL错误绕过和第三方Cookie。
 - 登录继续使用网站现有的同域Session Cookie和CSRF保护，没有把账号密码写入APK。
-- 支持Excel/图片文件选择、拍照上传、流程卡二维码实时扫描，以及带登录Cookie的同域文件下载。扫码相机权限只会授予受信任的 `https://erp.qfylagent.org` 页面；相机或识别内核不可用时可手动输入流程卡号。
+- 支持Excel/图片文件选择、拍照上传、流程卡二维码实时扫描，以及带登录Cookie的同域文件下载。扫码相机权限只会授予受信任的 `https://erp.dxpolymer.com` 页面；相机或识别内核不可用时可手动输入流程卡号。
 - 没有JavaScript原生桥，也不会把ERP登录Cookie发送到其他域名。
 - 断网时只允许重试，不提供离线写入，避免产生无法同步的数据。
 

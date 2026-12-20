@@ -1,4 +1,4 @@
-export const MOLD_RACK_PUBLIC_ORIGIN = 'https://erp.qfylagent.org'
+export const MOLD_RACK_PUBLIC_ORIGIN = 'https://erp.dxpolymer.com'
 
 /**
  * The QR code identifies the physical rack slot, not the mold currently in it.

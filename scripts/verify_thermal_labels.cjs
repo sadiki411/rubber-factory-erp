@@ -20,7 +20,7 @@ const compiled = buildSync({
   stdin: {
     contents: `import React from 'react'; import {renderToStaticMarkup} from 'react-dom/server';
       import {ThermalLocationLabel} from './components/ThermalLocationLabel';
-      export const renderLabels = (kind, labels) => renderToStaticMarkup(<div className={kind+'-label-sheet print-thermal'}>{labels.map((code,i)=><ThermalLocationLabel key={i} kind={kind} code={code} detailUrl={kind==='inventory' ? 'https://erp.qfylagent.org/inventory/locations/'+code : 'https://erp.qfylagent.org/mold-rack/slots/'+(i+1)} />)}</div>);`,
+      export const renderLabels = (kind, labels) => renderToStaticMarkup(<div className={kind+'-label-sheet print-thermal'}>{labels.map((code,i)=><ThermalLocationLabel key={i} kind={kind} code={code} detailUrl={kind==='inventory' ? 'https://erp.dxpolymer.com/inventory/locations/'+code : 'https://erp.dxpolymer.com/mold-rack/slots/'+(i+1)} />)}</div>);`,
     resolveDir: path.join(root, 'frontend/src'), loader: 'tsx',
   }, bundle: true, platform: 'node', format: 'cjs', packages: 'external', jsx: 'automatic', write: false,
 }).outputFiles[0].text
