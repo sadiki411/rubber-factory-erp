@@ -1,0 +1,12 @@
+.dp .dp-report-tabs {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-auto-flow: row;
+}
+.dp .dp-metric .dp-rate { color: var(--pine); font-weight: 700; }
+.dp .dp-metric small:last-child { margin-top: auto; }
+@media (max-width: 390px) {
+  .dp .dp-tabs.dp-report-tabs button { font-size: 14px; }
+}
+@media (max-width: 340px) {
+  .dp .dp-report-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

@@ -26,7 +26,7 @@ def _reference(data, key=""):
     product, order = data.get("product_id"), data.get("order_id")
     returned, piece = data.get("return_id"), data.get("piece_return_id")
     customer = ""
-    if len(parts) == 3 and kind == "product" and parts[1].isdigit() and parts[2] in ("A", "C"):
+    if len(parts) == 3 and kind == "product" and parts[1].isdigit() and parts[2] in ("A", "B", "C"):
         product, customer = product or int(parts[1]), parts[2]
     elif ((kind == "order" and len(parts) == 2)
           or (kind in ("run", "return", "piece") and len(parts) == 3)) and all(p.isdigit() for p in parts[1:]):
@@ -55,7 +55,7 @@ def _source_labels(refs):
         if order and not customer_for(order):
             return "原订单客户待核"
         customer = customer_for(order) if order else ref.customer
-        parts = [{"A": "翔邦", "C": "艾斯霖"}.get(customer)]
+        parts = [{"A": "翔邦", "B": "华橡", "C": "艾斯霖"}.get(customer)]
         case_no, pid = cases.get(ref.returned, (None, None))
         if ref.returned:
             parts.append(f"退货单 {case_no}" if case_no else "原退货单待核")
@@ -65,7 +65,7 @@ def _source_labels(refs):
         elif ref.kind == "run":
             parts.append("生产任务")
         elif ref.kind == "product":
-            parts.append("临时返工")
+            parts.append("无单派工" if customer == "B" else "临时返工")
         if order:
             parts.append(f"订单 {order.order_no}" + (f" / 项次 {order.item_no}" if order.item_no else ""))
         elif ref.order:
@@ -94,6 +94,7 @@ def audit_rows(events):
     def project(state):
         result = {field: state[field] for field in (
             "process", "stage", "status", "started_at", "ended_at", "overtime", "notes", "auto_paused",
+            "pack_count", "pieces_per_pack_snapshot", "output_pieces",
         ) if field in state}
         if state.get("source_key"):
             result["source_label"] = labels[_reference(state)]

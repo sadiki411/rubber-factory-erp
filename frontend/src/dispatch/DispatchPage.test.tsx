@@ -57,7 +57,7 @@ beforeEach(() => {
     calls.push(cmd)
     update(cmd)
     const src = board.sources.find(s => s.key === cmd.source_key) || board.sources[0]
-    return { log_id: timer.id, stage: src.stage, source_key: src.key }
+    return { log_id: timer.id, log_ids: cmd.employee_ids?.map((_: number, i: number) => timer.id + i), stage: src.stage, source_key: src.key }
   })
 })
 
@@ -85,11 +85,11 @@ it('看整模完工自动选分流，机检只在负责人队列显示，也能�
   await close()
   expect(screen.queryByText('产品甲')).toBeNull()
   click('品检机')
-  expect(screen.getByText('产品甲')).toBeVisible()
+  expect(screen.getByRole('button', { name: /产品甲.*安排机检/ })).toBeVisible()
   click(/改回人工检/)
   await waitFor(() => expect(screen.queryByText('产品甲')).toBeNull())
   click('现场派工')
-  expect(screen.getByText('产品甲')).toBeVisible()
+  expect(screen.getByRole('button', { name: /产品甲.*安排人工检/ })).toBeVisible()
   expect(calls[3]).toMatchObject({ action: 'route', stage: 'MANUAL', version: 2 })
 })
 
@@ -281,4 +281,157 @@ it('仅列出仍可继续的最新机检暂停段，可直接完工，同规格�
   click(/完工/)
   await waitFor(() => expect(screen.queryByText('已暂停的机检任务')).toBeNull())
   expect(calls[0]).toMatchObject({ action: 'finish', log_id: 10, version: 3 })
+})
+
+it('搜索连续输入不丢焦点，规格和材质只匹配本列，全队列按精确、前缀、包含排序，点选只留该值', async () => {
+  board.sources = [
+    { ...finished, key: '1', specification: 'A11507', material: 'N5501' },
+    { ...finished, key: '2', specification: '11507', material: 'N5502' },
+    { ...finished, key: '3', specification: '115', group: 'LIVE', material: 'N5501' },
+    { ...finished, key: '4', specification: 'N5501', material: '115', order_no: '115' },
+    { ...finished, key: '5', specification: 'B115', customer: 'B' },
+  ]
+  await renderBoard()
+  const cards = () => screen.getAllByRole('article').map(node => node.querySelector('strong')!.textContent)
+  const input = screen.getByLabelText('规格')
+  input.focus()
+  for (const value of ['1', '11', '115']) {
+    fireEvent.change(input, { target: { value } })
+    expect(input).toHaveFocus()
+  }
+  expect(cards()).toEqual(['115', '11507', 'A11507'])
+  fireEvent.change(screen.getByLabelText('材质'), { target: { value: 'n5501' } })
+  expect(cards()).toEqual(['115', 'A11507'])
+  const options = screen.getByLabelText('点选规格')
+  expect(within(options).queryByRole('option', { name: 'B115' })).toBeNull()
+  fireEvent.change(options, { target: { value: '115' } })
+  expect(cards()).toEqual(['115'])
+  click('清空')
+  fireEvent.change(screen.getByLabelText('点选材质'), { target: { value: '115' } })
+  expect(cards()).toEqual(['N5501'])
+  click('华橡')
+  expect(cards()).toEqual(['B115'])
+  expect(screen.getByLabelText('材质')).toHaveValue('')
+})
+
+it('在产人工检可直接选看整模并多人开工，卡片按同一来源列出全部在做人员', async () => {
+  const live: Source = { ...finished, key: 'run:1:2', stage: 'MANUAL', group: 'LIVE', specification: 'A11507', material: 'N5501' }
+  board.sources = [live, { ...live, key: 'run:8:9' }]
+  board.employees.push({ id: 3, name: '丙工' })
+  board.logs = [{ ...timer, id: 9, source: live, process: 'TRIM', employee_id: 3, employee_name: '丙工' }]
+  update = cmd => {
+    if (cmd.action === 'start') board.logs.push({ ...timer, source: live },
+      { ...timer, id: 11, employee_id: 2, employee_name: '乙工', source: live })
+  }
+  await renderBoard()
+  fireEvent.click(screen.getAllByRole('button', { name: /安排人工检/ })[0])
+  const dialog = within(screen.getByRole('dialog'))
+  for (const name of [/甲工/, /乙工/, /^看整模$/, /开始看整模（2人）/]) fireEvent.click(dialog.getByRole('button', { name }))
+  await close()
+  expect(calls).toHaveLength(1)
+  expect(calls[0]).toMatchObject({ action: 'start', process: 'WHOLE', source_key: live.key, employee_ids: [1, 2] })
+  expect(calls[0]).not.toHaveProperty('employee_id')
+  expect(screen.getAllByRole('button', { name: /完工/ })).toHaveLength(2)
+  expect(screen.getByText(/3 人在做.*丙工（修边）.*甲工（看整模）.*乙工（看整模）/)).toBeVisible()
+})
+
+it('一起开工后分别填包数，第一人完工保留第二人的输入', async () => {
+  const c: Source = { ...finished, stage: 'MANUAL', customer: 'C', pieces_per_pack: 25 }
+  board.sources = [c]
+  update = cmd => {
+    if (cmd.action === 'start') board.logs = board.employees.map((e, i) => ({
+      ...timer, id: timer.id + i, employee_id: e.id, employee_name: e.name, source: c, process: 'CHECK',
+    }))
+    if (cmd.action === 'finish') board.logs = board.logs.map(row =>
+      row.id === cmd.log_id ? { ...row, status: 'DONE' } : row)
+  }
+  await renderBoard()
+  click(/安排人工检/)
+  const dialog = within(screen.getByRole('dialog'))
+  for (const name of [/甲工/, /乙工/, /开始初检（2人）/]) fireEvent.click(dialog.getByRole('button', { name }))
+  await close()
+  const inputs = screen.getAllByLabelText('包数（选填）')
+  fireEvent.change(inputs[0], { target: { value: '2' } })
+  fireEvent.change(inputs[1], { target: { value: '3' } })
+  fireEvent.click(screen.getAllByRole('button', { name: /完工/ })[0])
+  await waitFor(() => expect(screen.getByLabelText('包数（选填）')).toHaveValue('3'))
+  click(/完工/)
+  await waitFor(() => expect(calls).toHaveLength(3))
+  expect(calls[1]).toMatchObject({ action: 'finish', log_id: 10, pack_count: 2 })
+  expect(calls[2]).toMatchObject({ action: 'finish', log_id: 11, pack_count: 3 })
+})
+
+it.each(['WHOLE', 'CHOOSE'] as const)('%s 不锁死初检、修边、看整模', async stage => {
+  board.sources = [{ ...finished, stage }]
+  await renderBoard()
+  click(stage === 'WHOLE' ? /安排看整模/ : '直接选工序')
+  const dialog = within(screen.getByRole('dialog'))
+  fireEvent.click(dialog.getByRole('button', { name: /甲工/ }))
+  for (const name of ['看整模', '修边', '初检']) {
+    fireEvent.click(dialog.getByRole('button', { name }))
+    expect(dialog.getByRole('button', { name: new RegExp('开始' + name) })).toBeEnabled()
+  }
+  click(/开始初检/)
+  await close()
+  expect(calls[0]).toMatchObject({ process: 'CHECK', employee_id: 1 })
+})
+
+it('艾斯霖完工可选填包数，修改时沿用原换算值，换产品清空旧包数', async () => {
+  const c: Source = { ...finished, stage: 'MANUAL', customer: 'C', pieces_per_pack: 25 }
+  const other = { ...c, key: 'run:9:9', product_id: 12, pieces_per_pack: 60 }
+  board.sources = [c, other]
+  board.logs = [{ ...timer, source: c, process: 'CHECK' }]
+  update = cmd => {
+    if (cmd.action === 'finish') {
+      c.pieces_per_pack = 100
+      board.logs = [{ ...board.logs[0], status: 'DONE', ended_at: '2026-12-18T03:30:00Z',
+        pack_count: 3, pieces_per_pack_snapshot: 25, output_pieces: 75 }]
+    }
+  }
+  await renderBoard()
+  click(/甲工/)
+  fireEvent.change(screen.getByLabelText('包数（选填）'), { target: { value: '3' } })
+  expect(screen.getByText(/共 75 件/)).toBeVisible()
+  click(/完工/)
+  await screen.findByText('已完工')
+  expect(calls[0]).toMatchObject({ action: 'finish', pack_count: 3, expected_pieces_per_pack: 25 })
+  expect(calls[0]).not.toHaveProperty('output_pieces')
+  click('最近记录')
+  click('更正 / 补录产出')
+  const edit = within(screen.getByRole('dialog'))
+  fireEvent.change(edit.getByLabelText('包数（选填）'), { target: { value: '4' } })
+  await waitFor(() => expect(edit.getByText(/共 100 件/)).toBeVisible())
+  fireEvent.change(edit.getByLabelText(/产品、订单/), { target: { value: other.key } })
+  expect(edit.getByLabelText('包数（选填）')).toHaveValue('')
+  fireEvent.change(edit.getByLabelText('包数（选填）'), { target: { value: '2' } })
+  expect(edit.getByText(/共 120 件/)).toBeVisible()
+  click('保存更正')
+  await close()
+  expect(calls[1]).toMatchObject({ action: 'edit', source_key: other.key, pack_count: 2, expected_pieces_per_pack: 60 })
+})
+
+it('只在华橡筛选下支持无单开工，完工可按包或按件，切换单位清空数字', async () => {
+  const b: Source = { ...product, key: 'product:6:B', customer: 'B', pieces_per_pack: 50 }
+  board.sources = [b]
+  update = cmd => {
+    if (cmd.action === 'start') board.logs = [{ ...timer, process: 'CHECK', source: b, temporary: true }]
+  }
+  await renderBoard()
+  expect(screen.queryByRole('button', { name: /华橡无单/ })).toBeNull()
+  click('华橡')
+  click(/华橡无单派工/)
+  click(/选临时产品/)
+  const dialog = within(screen.getByRole('dialog'))
+  fireEvent.click(dialog.getByRole('button', { name: /甲工/ }))
+  click(/华橡 · 开始初检/)
+  await close()
+  expect(calls[0]).toMatchObject({ action: 'start', source_key: b.key, process: 'CHECK', temporary: true })
+  fireEvent.change(screen.getByLabelText('件数（选填）'), { target: { value: '300' } })
+  click('改填包数')
+  expect(screen.getByLabelText('包数（选填）')).toHaveValue('')
+  click('改填件数')
+  fireEvent.change(screen.getByLabelText('件数（选填）'), { target: { value: '256' } })
+  click(/完工/)
+  await waitFor(() => expect(calls[1]).toMatchObject({ action: 'finish', output_pieces: 256 }))
+  expect(calls[1]).not.toHaveProperty('pack_count')
 })

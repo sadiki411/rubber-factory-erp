@@ -1,5 +1,9 @@
 import { useState } from 'react'
-import { beijingInput, sourceLabel, steps } from './format'
+import { beijingInput, customers, sourceLabel, steps } from './format'
+import { SearchBar } from './SearchBar'
+import { searchSources, type Search } from './search'
+import { OutputField } from './OutputField'
+import { enteredOutput } from './output'
 import type { Board, Send, Source, Step, WorkLog } from './types'
 
 const groups = { RETURN: '关联退货单', DONE: '已下机', LIVE: '生产任务与订单', PRODUCT: '按产品归集' }
@@ -13,11 +17,14 @@ export function RecordEditor({ log, board, manager, send }: { log: WorkLog; boar
   const [step, setStep] = useState(log.process)
   const [employee, setEmployee] = useState(log.employee_id)
   const [sourceKey, setSourceKey] = useState(log.source.archived ? '' : log.source.key)
+  const [customer, setCustomer] = useState(log.source.customer)
+  const [query, setQuery] = useState<Search>({})
   const [start, setStart] = useState(beijingInput(log.started_at))
   const [end, setEnd] = useState(beijingInput(log.ended_at))
   const [overtime, setOvertime] = useState(log.overtime)
   const [notes, setNotes] = useState(log.notes)
-  const sources = board.sources.filter(s => !s.archived)
+  const all = board.sources.filter(s => !s.archived && s.customer === customer)
+  const sources = searchSources(all, query)
   const selected = sources.find(s => s.key === sourceKey)
   return <form className="dp-edit" onSubmit={event => {
     event.preventDefault()
@@ -26,12 +33,24 @@ export function RecordEditor({ log, board, manager, send }: { log: WorkLog; boar
       action: 'edit', log_id: log.id, version: log.version, source_key: selected.key, process: step,
       employee_id: employee, started_at: actualTime(start, log.started_at),
       ended_at: end ? actualTime(end, log.ended_at) : null, overtime, notes,
+      ...enteredOutput(event.currentTarget, log),
     }, '已更正，工时已重新计算')
   }}>
+    <details>
+      <summary>查找产品 · {customers[customer]}</summary>
+      <div className="dp-options">
+        {(['A', 'C', 'B'] as const).map(key =>
+          <button type="button" key={key} aria-pressed={customer === key}
+            onClick={() => { setCustomer(key); setQuery({}); setSourceKey('') }}>{customers[key]}</button>)}
+      </div>
+      <SearchBar sources={all} query={query} change={value => { setQuery(value); setSourceKey('') }} />
+    </details>
     <label>产品、订单或退货单
       <select value={sourceKey} onChange={event => setSourceKey(event.target.value)} required>
-        {!selected && <option value="">请重选来源</option>}
-        {(Object.keys(groups) as Source['group'][]).map(group => <optgroup key={group} label={groups[group]}>
+        {!selected && <option value="">{sources.length ? '请重选来源' : '没有符合条件的来源'}</option>}
+        {query.specification?.text || query.material?.text
+          ? sources.map(s => <option key={s.key} value={s.key}>{groups[s.group]} · {format(s)}</option>)
+          : (Object.keys(groups) as Source['group'][]).map(group => <optgroup key={group} label={groups[group]}>
           {sources.filter(s => s.group === group).map(s => <option key={s.key} value={s.key}>{format(s)}</option>)}
         </optgroup>)}
       </select>
@@ -64,6 +83,7 @@ export function RecordEditor({ log, board, manager, send }: { log: WorkLog; boar
       <input type="checkbox" checked={overtime} onChange={event => setOvertime(event.target.checked)} />
       确认加班延长，按实际结束时间算
     </label>
+    {selected && !!end && <OutputField log={log} source={selected} step={step} />}
     <label>备注
       <textarea value={notes} maxLength={500} onChange={event => setNotes(event.target.value)} rows={2} />
     </label>

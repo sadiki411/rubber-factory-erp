@@ -1,6 +1,7 @@
 export type Step = 'WHOLE' | 'CHECK' | 'TRIM' | 'REWORK' | 'MACHINE'
 export type Stage = 'WHOLE' | 'CHOOSE' | 'MANUAL' | 'MACHINE' | 'SKIP' | 'DONE'
-export type Customer = 'A' | 'C'
+export type Customer = 'A' | 'B' | 'C'
+export type CustomerFilter = Customer | 'AC'
 export type Employee = { id: number; name: string; employee_no?: string; work_end_time?: string }
 
 export interface Source {
@@ -25,6 +26,7 @@ export interface Source {
   completed_at: string | null
   molds: number | null
   pieces: number | null
+  pieces_per_pack?: number | null
   combined?: boolean
   stage: Stage
   version: number
@@ -46,6 +48,9 @@ export interface WorkLog {
   overtime: boolean
   auto_paused: boolean
   machine_pending?: boolean
+  pack_count?: number | null
+  pieces_per_pack_snapshot?: number | null
+  output_pieces?: number | null
 }
 
 export interface Board {
@@ -55,16 +60,19 @@ export interface Board {
   logs: WorkLog[]
 }
 
+export type Output = { pack_count?: number | null; output_pieces?: number | null; expected_pieces_per_pack?: number }
 export type Command =
   | { action: 'route'; source_key: string; version: number; stage: Stage | 'RESET' }
-  | { action: 'start'; source_key: string; version: number; employee_id: number | null; process: Step; temporary?: boolean; overtime?: boolean }
+  | { action: 'start'; source_key: string; version: number; employee_id?: number | null; employee_ids?: number[]; process: Step; temporary?: boolean; overtime?: boolean }
   | { action: 'resume' | 'reopen'; log_id: number; version: number; overtime?: boolean }
-  | { action: 'pause' | 'finish' | 'void' | 'restore'; log_id: number; version: number }
-  | { action: 'edit'; log_id: number; version: number; employee_id: number | null; process: Step; source_key: string;
-      started_at: string; ended_at: string | null; overtime: boolean; notes: string }
+  | { action: 'pause' | 'void' | 'restore'; log_id: number; version: number }
+  | ({ action: 'finish'; log_id: number; version: number } & Output)
+  | ({ action: 'edit'; log_id: number; version: number; employee_id: number | null; process: Step; source_key: string;
+      started_at: string; ended_at: string | null; overtime: boolean; notes: string } & Output)
 
 export interface Reply {
   log_id: number | null
+  log_ids?: number[]
   auto_paused?: boolean
   stage: Stage
   source_key: string
@@ -94,6 +102,7 @@ export interface Metric {
 
 export interface Report {
   orders: Metric[]
+  products: Metric[]
   manual: Metric[]
   machine: Metric[]
 }

@@ -37,6 +37,8 @@ def snapshot(row):
         "process": row.process, "status": row.status, "started_at": iso(row.started_at),
         "ended_at": iso(row.ended_at), "overtime": row.overtime, "notes": row.notes,
         "auto_paused": row.auto_paused,
+        "pack_count": row.pack_count, "pieces_per_pack_snapshot": row.pieces_per_pack_snapshot,
+        "output_pieces": row.output_pieces,
         "schedule": [str(t) if t else None for t in (row.shift_start, row.shift_end, row.rest_start, row.rest_end)],
     }
 
@@ -86,9 +88,32 @@ def check_overlap(row):
 def compatible(stage, process):
     if process == Process.MACHINE:
         return stage == Stage.MACHINE
-    if process == Process.WHOLE:
-        return stage == Stage.WHOLE
-    return stage == Stage.MANUAL
+    # On the manual side the stage suggests the next step. Different workers
+    # may inspect, trim and check whole molds on the same run in parallel.
+    return stage in (Stage.WHOLE, Stage.MANUAL, Stage.CHOOSE)
+
+
+def record_output(row, src, data, *, same_product=True):
+    eligible = row.customer in ("B", "C") and row.process in (Process.CHECK, Process.TRIM, Process.REWORK)
+    if not same_product or not eligible:
+        row.pack_count = row.pieces_per_pack_snapshot = row.output_pieces = None
+    if "pack_count" not in data and "output_pieces" not in data:
+        return
+    packs, pieces = data.get("pack_count"), data.get("output_pieces")
+    rate = None
+    if packs or pieces:
+        require(eligible and row.ended_at, "仅已结束的华橡或艾斯霖人工检、修边、返工可填产出。")
+        if packs:
+            # A later product edit must never reprice an existing pack entry.
+            rate = row.pieces_per_pack_snapshot or src["pieces_per_pack"]
+            if data.get("expected_pieces_per_pack", rate) != rate:
+                raise Conflict("每包件数已变更，未保存本次操作，请核对换算件数后再提交。")
+            require(rate and rate > 0, "请先在产品规格设置每包固定件数，或先留空完工。")
+            pieces = rate * packs
+            require(pieces <= 2147483647, "换算件数过大，请核对每包件数和包数。")
+        else:
+            require(row.customer == "B", "艾斯霖请填写包数，件数由系统换算。")
+    row.pack_count, row.pieces_per_pack_snapshot, row.output_pieces = packs, rate, pieces
 
 
 class Dispatch:
@@ -99,7 +124,7 @@ class Dispatch:
 
     def source(self, key):
         src = self.sources.get(key)
-        require(src, "来源已失效，或不属于翔邦、艾斯霖，请刷新后重新选择。")
+        require(src, "来源已失效或客户未确认，请刷新后重新选择。")
         return src
 
     def check_version(self, version):
@@ -160,7 +185,7 @@ class Dispatch:
             require(src["customer"] == "A" and src["group"] == "RETURN", "仅翔邦退货可以免人工返工。")
         if src["group"] == "RETURN":
             require(target not in (Stage.WHOLE, Stage.CHOOSE), "请直接安排退货返工。")
-        elif target != Stage.WHOLE and src["whole_mold"] == "REQUIRED":
+        elif target in (Stage.MACHINE, Stage.DONE) and src["whole_mold"] == "REQUIRED":
             require(self.whole_complete(src), "此产品需要先完成看整模。")
         for active in WorkLog.objects.filter(source_key=src["key"], status=Status.ACTIVE, temporary=False):
             if not compatible(target, active.process):
@@ -168,7 +193,7 @@ class Dispatch:
                 self.stop(active, "route_pause")
         self.stage(src, target, "route")
 
-    def stop(self, row, action):
+    def stop(self, row, action, src=None):
         before = snapshot(row)
         require(row.started_at <= self.now, "开始时间不能晚于现在。")
         row.ended_at = self.now
@@ -176,18 +201,21 @@ class Dispatch:
         # A switch ends the time segment, not the entire order or inspection.
         if action == "switch" and row.process == Process.WHOLE:
             row.status = Status.PAUSED
+        if action == "finish":
+            record_output(row, src, self.data)
         self.save_log(row, action, before)
 
     def start(self, src, employee_id, process, temporary=False, previous=None):
         self.guard_machine(process)
         if temporary:
-            require(previous or process == Process.REWORK, "临时补检请选择返工。")
+            unlinked_b = src["customer"] == "B" and src["group"] == "PRODUCT" and process != Process.MACHINE
+            require(previous or process == Process.REWORK or unlinked_b, "临时补检请选择返工。")
         else:
             require(src["group"] != "PRODUCT" and (src["queue"] or previous), "请从待安排的任务开始。")
             require(compatible(src["stage"], process), "请先核对整模要求和品检去向。")
             if src["group"] == "RETURN":
                 require(process in (Process.REWORK, Process.MACHINE), "退货请按返工计时。")
-            elif process != Process.WHOLE and src["whole_mold"] == "REQUIRED":
+            elif process == Process.MACHINE and src["whole_mold"] == "REQUIRED":
                 require(self.whole_complete(src), "此产品需要先完成看整模。")
         row = WorkLog(started_at=self.now, temporary=temporary)
         assign(row, src)
@@ -216,6 +244,13 @@ class Dispatch:
                 or not compatible(src["stage"], row.process)):
             return
         if WorkLog.objects.filter(source_key=src["key"], status=Status.ACTIVE, temporary=False).exists():
+            return
+        # A completed portion cannot close a still-running or paused production
+        # task. Keep its card available until the upstream run has finished.
+        if row.process != Process.WHOLE and (
+            (src["group"] == "LIVE" and src["run_id"])
+            or (src["whole_mold"] == "REQUIRED" and not self.whole_complete(src))
+        ):
             return
         next_stage = Stage.CHOOSE if row.process == Process.WHOLE else Stage.DONE
         self.stage(src, next_stage, "finish_stage", finish=row)
@@ -270,6 +305,9 @@ class Dispatch:
         data = self.data
         self.guard_machine(data["process"])
         target = self.source(data["source_key"])
+        require(target["group"] != "RETURN" or data["process"] in (Process.REWORK, Process.MACHINE),
+                "退货请按返工计时。")
+        same_product = (row.product_id, row.customer) == (target["product_id"], target["customer"])
         before = snapshot(row)
         start, end = data["started_at"], data["ended_at"]
         require(start <= self.now and (not end or start <= end <= self.now), "请核对起止时间，不可晚于现在。")
@@ -302,6 +340,7 @@ class Dispatch:
             if row.status == Status.ACTIVE:
                 row.status = Status.PAUSED
         check_overlap(row)
+        record_output(row, target, data, same_product=same_product)
         self.save_log(row, "edit", before)
         return target
 
@@ -316,7 +355,11 @@ class Dispatch:
             if action == "route":
                 self.route(src, d["stage"])
             else:
-                row = self.start(src, d["employee_id"], d["process"], d["temporary"])
+                # One transaction, one timestamp and one replay receipt. Any
+                # invalid selection rolls back every switch and audit event.
+                people = d.get("employee_ids", [d["employee_id"]])
+                started = [self.start(src, person, d["process"], d["temporary"]) for person in people]
+                row = started[0]
         else:
             row = WorkLog.objects.filter(pk=d["log_id"]).first()
             require(row, "未找到派工记录。")
@@ -338,10 +381,11 @@ class Dispatch:
                     if action == "finish" and row.status == Status.PAUSED:
                         before = snapshot(row)
                         row.status = Status.DONE
+                        record_output(row, src, d)
                         self.save_log(row, action, before)
                     else:
                         require(row.status == Status.ACTIVE, "这段工时已经结束。")
-                        self.stop(row, action)
+                        self.stop(row, action, src)
                     if action == "finish":
                         self.complete_source(row, src)
                 else:
@@ -353,8 +397,11 @@ class Dispatch:
                             row.process, Stage.MANUAL)
                         self.route(src, target)
                     row = self.start(src, row.employee_id, row.process, row.temporary, previous=row)
-        return {"log_id": row.pk if row else None, "stage": src["stage"], "source_key": src["key"],
-                "auto_paused": bool(row and row.auto_paused)}
+        result = {"log_id": row.pk if row else None, "stage": src["stage"], "source_key": src["key"],
+                  "auto_paused": bool(row and row.auto_paused)}
+        if action == "start":
+            result["log_ids"] = [log.pk for log in started]
+        return result
 
 
 @transaction.atomic

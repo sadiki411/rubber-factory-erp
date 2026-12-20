@@ -4,7 +4,7 @@ from pathlib import Path
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.core.validators import MinValueValidator
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.db.models import Q
 
@@ -78,6 +78,11 @@ class ProductSpecification(TimeStampedModel):
     default_inspection_mode = models.CharField(
         "默认品检方式", max_length=10, choices=InspectionMode.choices,
         default=InspectionMode.UNSET, db_default=InspectionMode.UNSET,
+    )
+    pieces_per_pack = models.PositiveIntegerField(
+        "每包固定件数", null=True, blank=True,
+        validators=[MinValueValidator(1), MaxValueValidator(2_147_483_647)],
+        help_text="仅供后道派工按包换算个人产出，不影响出货与库存。",
     )
     product_name = models.CharField("产品名称", max_length=200, blank=True, default="")
     customer_product_no = models.CharField(

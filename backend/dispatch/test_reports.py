@@ -18,13 +18,13 @@ from .test_sources import DispatchFixtures
 
 
 class DispatchReportTests(DispatchFixtures, TestCase):
-    def log(self, order=None, process="CHECK", *, worker=None, hours=1, status="DONE", customer="A"):
+    def log(self, order=None, process="CHECK", *, worker=None, hours=1, status="DONE", customer="A", **extra):
         start = datetime(2026, 12, 1, 8, tzinfo=BEIJING)
         return WorkLog.objects.create(
             order=order, product=self.product, customer=customer,
             employee=None if process == "MACHINE" else worker or self.worker,
             source_key=f"order:{order.pk}" if order else f"product:{self.product.pk}:{customer}",
-            started_at=start, ended_at=start + timedelta(hours=hours), status=status, process=process,
+            started_at=start, ended_at=start + timedelta(hours=hours), status=status, process=process, **extra,
         )
 
     def test_a_net_by_authoritative_share_release_and_actual_return_never_double_subtracted(self):
@@ -50,6 +50,9 @@ class DispatchReportTests(DispatchFixtures, TestCase):
         self.assertTrue(all(q["sql"].startswith("SELECT") for q in captured))
         person, = report["manual"]
         self.assertEqual((person["output"], person["total_seconds"], person["per_hour"]), (80, 14400, 20))
+        product, = report["products"]
+        self.assertEqual((product["output"], product["total_seconds"], product["per_hour"]), (80, 14400, 20))
+        self.assertEqual([r["per_hour"] for r in report["orders"]], [40, 13.33])
         self.return_case(allocations)
         person, = build_report(records)["manual"]
         self.assertEqual(person["output"], 0)
@@ -83,7 +86,8 @@ class DispatchReportTests(DispatchFixtures, TestCase):
         report = build_report([
             self.log(order, "TRIM", customer="C"), self.log(order, "CHECK", worker=self.other, hours=2, customer="C"),
         ])
-        self.assertEqual(report["manual"], [])
+        self.assertEqual(len(report["manual"]), 2)
+        self.assertTrue(all(r["output"] is None and r["per_hour"] is None for r in report["manual"]))
         team, = report["orders"]
         self.assertEqual((team["output"], team["total_seconds"], team["per_hour"]), (90, 10800, 30))
         self.assertEqual(team["yield_percent"], "90.00")
@@ -101,9 +105,14 @@ class DispatchReportTests(DispatchFixtures, TestCase):
             production_quantity_snapshot=100, shipped_quantity_snapshot=80, remaining_quantity=20,
             confirmed_by=self.user,
         )
-        team = build_report([self.log(o, customer="C") for o in orders])["orders"]
+        records = [self.log(o, customer="C") for o in orders]
+        report = build_report(records)
+        team = report["orders"]
         self.assertEqual(len(team), 2)
         self.assertTrue(all(r["combined"] and r["yield_percent"] == "100.00" and r["per_hour"] is None for r in team))
+        product, = report["products"]
+        self.assertEqual((product["output"], product["per_hour"]), (100, 50))
+        self.assertIsNone(build_report(records[:1])["products"][0]["per_hour"])
 
     def test_machine_plus_whole_kept_separate_and_mixed_check_ambiguous(self):
         order = self.order("A")
@@ -125,7 +134,7 @@ class DispatchReportTests(DispatchFixtures, TestCase):
         log.ended_at = log.started_at
         self.assertIsNone(build_report([log])["manual"][0]["per_hour"])
         QualityOrder.objects.filter(pk=order.pk).update(source_system="华橡")
-        self.assertEqual(build_report([log]), {"orders": [], "manual": [], "machine": []})
+        self.assertEqual(build_report([log]), {"orders": [], "products": [], "manual": [], "machine": []})
         unlinked = build_report([self.log(process="REWORK")])
         self.assertIsNone(unlinked["orders"][0]["order_id"])
         self.assertIsNone(unlinked["manual"][0]["per_hour"])
@@ -180,3 +189,53 @@ class DispatchReportTests(DispatchFixtures, TestCase):
         scoped = build_report(records)
         self.assertEqual([r["customer"] for r in scoped["machine"]], ["A"])
         self.assertIsNone(scoped["orders"][0]["yield_percent"])
+
+    def test_shared_a_weighted_package_counts_one_team_output_and_no_personal_split(self):
+        first, second = self.order("A1"), self.order("A2")
+        batch = self.weighted(first, second)[0].shipment_line.batch
+        batch.inspectors.add(self.other)
+        records = [self.log(o, worker=w) for o in (first, second) for w in (self.worker, self.other)]
+        report = build_report(records)
+        self.assertEqual([r["output"] for r in report["orders"]], [60, 40])
+        self.assertEqual([r["per_hour"] for r in report["orders"]], [30, 20])
+        self.assertEqual(report["products"][0]["per_hour"], 25)
+        self.assertEqual([r["output"] for r in report["manual"]], [None, None])
+
+    def test_three_customers_same_person_and_product_never_share_hours_or_output(self):
+        a, b, c = self.order("AA"), self.order("BB", "华橡"), self.order("CC", "艾斯霖")
+        self.ship(a, 60)
+        self.ship(c, 85)
+        records = [
+            self.log(a, hours=2),
+            self.log(b, customer="B", output_pieces=90, hours=3),
+            self.log(c, customer="C", pack_count=2, pieces_per_pack_snapshot=25, output_pieces=50),
+            self.log(c, customer="C", worker=self.other),
+            self.log(c, customer="C", status="VOID", pack_count=2, pieces_per_pack_snapshot=25, output_pieces=50),
+        ]
+        self.product.pieces_per_pack = 40
+        report = build_report(records)
+        for section in ("orders", "products"):
+            self.assertEqual({row["customer"]: row["per_hour"] for row in report[section]},
+                             {"A": 30, "B": 30, "C": 42.5})
+        self.assertEqual({(r["customer"], r["employee_id"]): r["per_hour"] for r in report["manual"]}, {
+            ("A", self.worker.pk): 30, ("B", self.worker.pk): 30,
+            ("C", self.worker.pk): 50, ("C", self.other.pk): None,
+        })
+
+    def test_b_without_order_counts_actual_entry_and_ordered_output_defers_to_shipments_even_at_zero(self):
+        b = self.order("BB", "华橡")
+        records = [
+            self.log(customer="B", worker=self.other, output_pieces=90),
+            self.log(b, customer="B", output_pieces=45),
+        ]
+        product, = build_report(records)["products"]
+        self.assertEqual((product["output"], product["per_hour"]), (135, 67.5))
+        shipment = self.ship(b, 10)
+        report = build_report(records)
+        self.assertEqual(report["products"][0]["output"], 100)
+        self.assertEqual([r["output"] for r in report["manual"]], [90, 10])
+        self.piece_return(shipment)
+        report = build_report(records)
+        self.assertEqual(report["products"][0]["output"], 90)
+        self.assertEqual([r["output"] for r in report["manual"]], [90, 0])
+        self.assertIsNone(report["orders"][1]["per_hour"])

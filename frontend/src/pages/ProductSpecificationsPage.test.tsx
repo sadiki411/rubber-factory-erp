@@ -15,13 +15,14 @@ class ResizeObserverMock { observe() {} unobserve() {} disconnect() {} }
 globalThis.ResizeObserver = ResizeObserverMock
 
 describe('product reference before editing', () => {
-  beforeEach(() => api.list.mockResolvedValue([{ id: 1, product_name: '测试圈', specification: '240', material: 'N7200', is_active: true, actual_material_length: '321mm', actual_cut_weight: '21g', secondary_curing: '180°C / 4h', large_strip_weight_g: '21.00', large_strip_count: 5, small_strip_weight_g: '11.00', small_strip_count: 2, forming_material_weight_g: '127.00', strip_count: '5/2', mold_in_stock: '现场确认记录', notes: '生产需留意合模' }]))
+  beforeEach(() => api.list.mockResolvedValue([{ id: 1, product_name: '测试圈', specification: '240', material: 'N7200', pieces_per_pack: 500, is_active: true, actual_material_length: '321mm', actual_cut_weight: '21g', secondary_curing: '180°C / 4h', large_strip_weight_g: '21.00', large_strip_count: 5, small_strip_weight_g: '11.00', small_strip_count: 2, forming_material_weight_g: '127.00', strip_count: '5/2', mold_in_stock: '现场确认记录', notes: '生产需留意合模' }]))
   it.each([[false, false], [false, true], [true, false], [true, true]])('shows saved parameters before editing: readOnly=%s, desktop=%s', async (readOnly, desktop) => {
     vi.spyOn(Grid, 'useBreakpoint').mockReturnValue({ md: desktop })
     const user = userEvent.setup()
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(<QueryClientProvider client={client}><ReadOnlyContext value={readOnly}><App><ProductSpecificationsPage /></App></ReadOnlyContext></QueryClientProvider>)
     const product = await screen.findByText('测试圈')
+    expect(screen.getByText('500')).toBeInTheDocument()
     const listLayout = within(screen.getByLabelText('一模排料参数'))
     for (const value of ['大条条重', '21 g', '大条数量', '5 条', '小条条重', '11 g', '小条数量', '2 条', '一模排料总重', '127 g']) {
       expect(listLayout.getByText(value)).toBeInTheDocument()
@@ -32,6 +33,7 @@ describe('product reference before editing', () => {
     expect(screen.queryByText('产品编辑表单')).not.toBeInTheDocument()
     expect(screen.getByText('二烤参考（不代表本批已执行）')).toBeInTheDocument()
     const dialog = within(screen.getByRole('dialog'))
+    expect(dialog.getByText('每包固定件数 · 500')).toBeInTheDocument()
     expect(dialog.getByText('321mm / 21g')).toBeInTheDocument()
     expect(dialog.getByText('127 g')).toBeInTheDocument()
     expect(dialog.getByText('5/2')).toBeInTheDocument()

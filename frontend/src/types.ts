@@ -392,6 +392,7 @@ export interface ProductSpecification {
   id: number
   product_name: string
   default_inspection_mode?: 'UNSET' | 'MANUAL' | 'MACHINE'
+  pieces_per_pack?: number | null
   customer_product_no?: string
   specification?: string
   material?: string

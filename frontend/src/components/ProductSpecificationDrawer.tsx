@@ -1,4 +1,4 @@
-import { Alert, App, Button, Col, Drawer, Form, Input, Radio, Row, Select, Space, Switch, Typography, Upload } from 'antd'
+import { Alert, App, Button, Col, Drawer, Form, Input, InputNumber, Radio, Row, Select, Space, Switch, Typography, Upload } from 'antd'
 import { PlusOutlined } from '@ant-design/icons'
 import type { UploadFile } from 'antd'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -62,7 +62,7 @@ function ProductSpecificationDrawerForm({ open, specification, onClose, material
       Object.entries(values).forEach(([key, value]) => {
         if (value === undefined) return
         if (value === null) {
-          if (key === 'mold_model_id') body.append(key, '')
+          if (key === 'mold_model_id' || key === 'pieces_per_pack') body.append(key, '')
           return
         }
         body.append(key, typeof value === 'boolean' ? String(value) : String(value))
@@ -86,7 +86,6 @@ function ProductSpecificationDrawerForm({ open, specification, onClose, material
     onError: (error: Error) => message.error(error.message),
   })
 
-  const submit = async () => mutation.mutate(await form.validateFields())
   const actualMaterialFields = <Row gutter={14}>
     <Col xs={24} sm={12}><Form.Item name="actual_material_length" label="实际切料长"><Input placeholder="例如 275 mm" maxLength={100} /></Form.Item></Col>
     <Col xs={24} sm={12}><Form.Item name="actual_cut_weight" label="实际切料重（g）" extra="大小条用大条/小条，如 13/11。订单导入不会覆盖实际值。"><Input placeholder="例如 13 或 13/11" maxLength={100} /></Form.Item></Col>
@@ -99,7 +98,7 @@ function ProductSpecificationDrawerForm({ open, specification, onClose, material
       onClose={onClose}
       size={760}
       title={specification ? `编辑产品规格 · ${specification.product_name || specification.customer_product_no || specification.specification || '未命名产品'}` : '新增产品规格资料'}
-      footer={<Space className="drawer-footer-actions"><Button onClick={onClose}>取消</Button><Button type="primary" loading={mutation.isPending} onClick={() => void submit()}>保存</Button></Space>}
+      footer={<Space className="drawer-footer-actions"><Button onClick={onClose}>取消</Button><Button type="primary" loading={mutation.isPending} onClick={() => form.submit()}>保存</Button></Space>}
     >
       {specification?.source_sheet && (
         <Alert
@@ -121,7 +120,7 @@ function ProductSpecificationDrawerForm({ open, specification, onClose, material
       )}
       {specification && !materialFirst && <ProductStandardsPanel productId={specification.id} />}
       {!specification && <Alert type="info" title="先保存产品基本资料，再在本条产品中填写或导入硬度、线径上下限和详细工艺标准。" />}
-      <Form form={form} layout="vertical" requiredMark="optional">
+      <Form form={form} layout="vertical" requiredMark="optional" onFinish={values => mutation.mutate(values)}>
         {materialFirst && <><div className="business-form-section">本产品实际切料（以后制卡可直接带入）</div>{actualMaterialFields}</>}
         <div className="business-form-section">基本资料</div>
         <Row gutter={14}>
@@ -133,6 +132,13 @@ function ProductSpecificationDrawerForm({ open, specification, onClose, material
         <Form.Item name="default_inspection_mode" label="默认品检方式" extra="用于后道派工，现场可改分流。整模要求在产品标准内维护。">
           <Radio.Group optionType="button" buttonStyle="solid" size="large"
             options={Object.entries(inspectionModeLabels).map(([value, label]) => ({ value, label }))} />
+        </Form.Item>
+        <Form.Item
+          name="pieces_per_pack" label="每包固定件数"
+          extra="艾斯霖、华橡派工时，可填包数换算个人产出。留空也能完工，不影响出货和库存。"
+          rules={[{ type: 'integer', min: 1, max: 2_147_483_647, message: '请填写每包的正整数件数，或留空' }]}
+        >
+          <InputNumber inputMode="numeric" controls={false} placeholder="例如 500" style={{ width: '100%' }} />
         </Form.Item>
         <Form.Item label="产品照片" extra="可选，支持 JPG、PNG、WEBP；用于记录产品外观，导入订单资料不会覆盖。">
           <Upload

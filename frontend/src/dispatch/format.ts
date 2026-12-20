@@ -24,7 +24,7 @@ export function employeeLabels(board: Board): Board {
   return { ...board, employees, logs }
 }
 
-export const customers: Record<Customer, string> = { A: '翔邦', C: '艾斯霖' }
+export const customers: Record<Customer, string> = { A: '翔邦', B: '华橡', C: '艾斯霖' }
 export const steps: Record<Step, string> = { WHOLE: '看整模', CHECK: '初检', TRIM: '修边', REWORK: '返工', MACHINE: '品检机' }
 export const stages: Record<Stage, string> = {
   WHOLE: '待看整模', CHOOSE: '待选去向', MANUAL: '人工品检', MACHINE: '品检机', DONE: '已完成', SKIP: '已免返工',

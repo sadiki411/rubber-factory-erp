@@ -22,9 +22,10 @@ export function denied(error: unknown) {
 interface Request {
   body: string
   message: string
+  action: Command['action']
 }
 
-export function useDispatch(manager: boolean, readOnly: boolean, onSuccess: (result: Reply, board?: Board) => void) {
+export function useDispatch(manager: boolean, readOnly: boolean, onSuccess: (result: Reply, action: Command['action'], board?: Board) => void) {
   const client = useQueryClient()
   const query = useQuery({
     queryKey: ['dispatch', 'board', manager, readOnly],
@@ -54,7 +55,7 @@ export function useDispatch(manager: boolean, readOnly: boolean, onSuccess: (res
       void client.invalidateQueries({ queryKey: ['dispatch', 'management'] })
       const updated = await query.refetch()
       setNotice(request.message)
-      onSuccess(result, updated.isError ? undefined : updated.data)
+      onSuccess(result, request.action, updated.isError ? undefined : updated.data)
     } catch (e) {
       if (e instanceof ApiError && e.status >= 400 && e.status < 500) {
         setUncertain(undefined)
@@ -74,7 +75,7 @@ export function useDispatch(manager: boolean, readOnly: boolean, onSuccess: (res
 
   const send: Send = (command: Command, message) => {
     if (!uncertain && !sending.current) {
-      void submit({ body: JSON.stringify({ ...command, request_id: requestId() }), message })
+      void submit({ body: JSON.stringify({ ...command, request_id: requestId() }), message, action: command.action })
     }
   }
 

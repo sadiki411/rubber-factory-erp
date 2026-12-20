@@ -65,6 +65,7 @@ describe('ProductSpecificationDrawer', () => {
     renderDrawer()
 
     await user.type(screen.getByLabelText(/产品名称/), '照片产品')
+    await user.type(screen.getByLabelText(/每包固定件数/), '500')
     expect(screen.getByRole('radio', { name: '待定' })).toBeChecked()
     fireEvent.click(screen.getByRole('radio', { name: '品检机' }))
     const input = document.querySelector('input[type="file"]') as HTMLInputElement
@@ -76,6 +77,33 @@ describe('ProductSpecificationDrawer', () => {
     expect(body).toBeInstanceOf(FormData)
     expect(body.get('image')).toBeInstanceOf(File)
     expect(body.get('default_inspection_mode')).toBe('MACHINE')
+    expect(body.get('pieces_per_pack')).toBe('500')
+  }, 15_000)
+
+  it.each([false, true])('clears a saved pack size even with a photo upload=%s', async (withPhoto) => {
+    const user = userEvent.setup()
+    renderDrawer({ id: 8, product_name: '包规测试', pieces_per_pack: 200, is_active: true })
+    const input = screen.getByLabelText(/每包固定件数/)
+    expect(input).toHaveValue('200')
+    await user.clear(input)
+    if (withPhoto) {
+      const upload = document.querySelector('input[type="file"]') as HTMLInputElement
+      await user.upload(upload, new File(['photo'], 'product.png', { type: 'image/png' }))
+    }
+    await user.click(screen.getByRole('button', { name: /保\s*存/ }))
+    await waitFor(() => expect(apiMocks.update).toHaveBeenCalledTimes(1))
+    const body = apiMocks.update.mock.calls[0][1]
+    if (withPhoto) expect(body.get('pieces_per_pack')).toBe('')
+    else expect(body.pieces_per_pack).toBeNull()
+  }, 15_000)
+
+  it('rejects fractional pack sizes without rounding or saving', async () => {
+    const user = userEvent.setup()
+    renderDrawer({ id: 8, product_name: '包规测试', is_active: true })
+    await user.type(screen.getByLabelText(/每包固定件数/), '1.5')
+    await user.click(screen.getByRole('button', { name: /保\s*存/ }))
+    expect(await screen.findByText(/请填写每包的正整数件数/)).toBeInTheDocument()
+    expect(apiMocks.update).not.toHaveBeenCalled()
   }, 15_000)
 
   it('can clear an existing mold-model association', async () => {

@@ -38,6 +38,11 @@ class DispatchCommandSerializer(serializers.Serializer):
     stage = serializers.ChoiceField(choices=[*Stage.values, "RESET"], required=False)
     process = serializers.ChoiceField(choices=WorkLog.Process.values, required=False)
     employee_id = serializers.IntegerField(min_value=1, required=False, allow_null=True, default=None)
+    employee_ids = serializers.ListField(child=serializers.IntegerField(min_value=1),
+                                         required=False, allow_empty=False)
+    pack_count = serializers.IntegerField(min_value=1, max_value=2147483647, required=False, allow_null=True)
+    expected_pieces_per_pack = serializers.IntegerField(min_value=1, max_value=2147483647, required=False)
+    output_pieces = serializers.IntegerField(min_value=1, max_value=2147483647, required=False, allow_null=True)
     temporary = serializers.BooleanField(default=False)
     started_at = serializers.DateTimeField(required=False)
     ended_at = serializers.DateTimeField(required=False, allow_null=True)
@@ -52,6 +57,17 @@ class DispatchCommandSerializer(serializers.Serializer):
         }.get(attrs["action"], ("log_id",))
         if any(field not in attrs for field in fields):
             raise serializers.ValidationError({"detail": "派工信息不完整，请核对。"})
+        if "employee_ids" in attrs:
+            people = attrs["employee_ids"]
+            if attrs["action"] != "start" or attrs.get("employee_id") or attrs["process"] == "MACHINE":
+                raise serializers.ValidationError({"detail": "多人安排只用于人工开工，请核对人员。"})
+            if len(people) != len(set(people)):
+                raise serializers.ValidationError({"detail": "同一人只能选择一次。"})
+        if {"pack_count", "output_pieces"} & attrs.keys():
+            if attrs["action"] not in ("finish", "edit"):
+                raise serializers.ValidationError({"detail": "请在完工或更正时填报产出。"})
+            if attrs.get("pack_count") and attrs.get("output_pieces"):
+                raise serializers.ValidationError({"detail": "包数和件数只需填写一项。"})
         return attrs
 
 

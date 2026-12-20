@@ -86,6 +86,38 @@
 .dp-options:empty { display: none; }
 .dp-tabs { margin-bottom: 20px; }
 .dp-tabs button { padding-inline: 5px; white-space: nowrap; }
+.dp-customers {
+  margin: -7px 0 16px;
+  grid-template-columns: 1.9fr 1fr 1fr 1fr;
+  max-width: 660px;
+}
+.dp-customers button, .dp-steps button { padding-inline: 3px; white-space: nowrap; }
+.dp-search {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.dp-search-field { display: grid; grid-template-columns: minmax(0, 1fr) 50px; }
+.dp-search-field input { border-radius: 11px 0 0 11px; font-size: 19px; }
+.dp-pick {
+  position: relative;
+  display: grid;
+  place-items: center;
+  color: var(--pine);
+  background: #e3f7ef;
+  border: 1px solid var(--line);
+  border-left: 0;
+  border-radius: 0 11px 11px 0;
+}
+.dp-pick:focus-within { outline: 3px solid #0d81be; }
+.dp-pick select { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; font-size: 18px; }
+.dp-crew { padding: 6px 10px; border-radius: 10px; color: #0a5541; background: #e3f7ef; font-weight: 700; }
+.dp-amount-line { display: flex; align-items: end; gap: 8px; }
+.dp-amount-line button { flex: none; padding-inline: 8px; font-size: 16px; }
+.dp-amount-line label { flex: 1; }
+.dp-amount .dp-amount-line label input { font-size: 18px; }
+.dp-amount small[role="alert"] { color: #91251a; }
 .dp-report-tabs { margin-bottom: 10px; }
 .dp section { margin-bottom: 16px; }
 .dp section > h2 { margin-bottom: 12px; }
@@ -171,6 +203,14 @@
 .dp-hours b { display: block; }
 .dp-modal { display: flex; flex-direction: column; max-height: calc(100vh - 145px); padding: 0; }
 .dp-modal > fieldset { min-height: 0; overflow-y: auto; padding: 5px; scroll-padding-bottom: 74px; }
+@media (min-width: 740px) {
+  .dp-start { grid-template-columns: minmax(225px, 32%) minmax(0, 1fr); gap: 10px 16px; }
+  .dp-start > .dp-product { grid-column: 1; grid-row: 1 / 3; align-self: start; }
+  .dp-start > :nth-child(2), .dp-start > .dp-steps { grid-column: 2; }
+  .dp-start > .dp-callout, .dp-start > p, .dp-start > strong, .dp-start > .dp-large { grid-column: 1 / -1; }
+  .dp-start .dp-workers { grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); }
+  .dp-start .dp-workers button { padding-inline: 4px; }
+}
 .dp-dates { align-items: end; }
 .dp-save { position: sticky; bottom: 0; padding: 6px 0; background: white; }
 .dp-save button { width: 100%; }
@@ -205,6 +245,10 @@
   .dp h2, .dp h3 { font-size: 19px; }
   .dp .dp-tabs button { font-size: 16px; padding-inline: 2px; }
   .dp .dp-tabs { gap: 6px; }
+  .dp-customers, .dp-steps, .dp-search { gap: 5px; }
+  .dp-customers button, .dp-steps button { font-size: 15px; padding-inline: 1px; }
+  .dp-search-field { grid-template-columns: minmax(0, 1fr) 44px; }
+  .dp-search input, .dp-search button { padding-inline: 6px; font-size: 16px; }
   .dp .dp-report-tabs button { font-size: clamp(14px, 4.2vw, 16px); }
   .dp-tools button { padding: 7px; }
   .dp-tools { gap: 4px; }

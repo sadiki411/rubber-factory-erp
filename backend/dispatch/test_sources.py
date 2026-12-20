@@ -94,21 +94,25 @@ class DispatchFixtures:
 
 
 class DispatchSourceTests(DispatchFixtures, TestCase):
-    def test_identity_allowlist_including_supplier_source_and_exclusion(self):
+    def test_identity_allowlist_including_supplier_source_and_conflicting_import(self):
         batch = BusinessImportBatch.objects.create(
             source_type="FACTORY_WORK_CONTACT", created_by=self.user, parser="synthetic",
         )
         self.order("A", "供应商", source_batch=batch)
         self.order("C", "艾斯霖")
         self.order("B", "华橡", source_batch=batch)
+        self.order("B-ORDER", "华橡")
+        self.order("B-CODE", "", customer_code="B")
+        self.order("B-CONFLICT", "翔邦", customer_code="华橡")
         self.order("MISSING", "")
         self.order("CONFLICT", "艾斯霖", source_batch=batch)
         self.order("VOID", "翔邦", status="CANCELLED")
         self.order("OLD", "翔邦", status="COMPLETED")
         rows = catalog()
-        self.assertEqual({r["order_no"] for r in rows if r["queue"]}, {"A", "C"})
-        self.assertEqual({r["order_no"] for r in rows}, {"A", "C", "OLD", ""})
-        self.assertEqual({r["customer"] for r in rows if r["group"] == "PRODUCT"}, {"A", "C"})
+        self.assertEqual({r["order_no"]: r["customer"] for r in rows if r["queue"]},
+                         {"A": "A", "C": "C", "B-ORDER": "B", "B-CODE": "B"})
+        self.assertEqual({r["order_no"] for r in rows}, {"A", "C", "OLD", "", "B-ORDER", "B-CODE"})
+        self.assertEqual({r["customer"] for r in rows if r["group"] == "PRODUCT"}, {"A", "C", "B"})
         self.assertTrue(all(r["photo"].endswith("/fixture.png") and r["mode"] == "MACHINE" for r in rows))
 
     def test_standard_scope_is_batched_and_read_only(self):
@@ -161,7 +165,8 @@ class DispatchSourceTests(DispatchFixtures, TestCase):
         order = self.order("OLD")
         self.make_run(order)
         QualityOrder.objects.filter(pk=order.pk).update(product_specification=None)
-        self.assertFalse(catalog())
+        self.assertEqual([(r["group"], r["customer"], r["order_id"], r["queue"]) for r in catalog()],
+                         [("PRODUCT", "B", None, False)])
 
     def test_completed_and_paused_batch_with_cavity_snapshot_and_old_task_recovery(self):
         order = self.order("A")
@@ -187,7 +192,9 @@ class DispatchSourceTests(DispatchFixtures, TestCase):
         self.assertEqual({r["order_id"] for r in rows}, {first.pk, second.pk})
         self.assertTrue(all(r["combined"] and r["pieces"] == 100 for r in rows))
         QualityOrder.objects.filter(pk=second.pk).update(source_system="华橡")
-        self.assertFalse(any(r["run_id"] or r["order_id"] == second.pk for r in catalog()))
+        self.assertFalse(any(r["run_id"] or r["pieces"] for r in catalog()))
+        self.assertEqual({r["order_id"]: r["customer"] for r in catalog() if r["queue"]},
+                         {first.pk: "A", second.pk: "B"})
 
     def test_both_return_types_use_original_links_and_pending_status(self):
         first, second = self.order("1"), self.order("2")
@@ -239,4 +246,7 @@ class DispatchSourceTests(DispatchFixtures, TestCase):
         result, = [r for r in catalog() if r["queue"]]
         self.assertEqual((result["order_id"], result["return_id"], result["customer"]), (None, case.pk, "A"))
         QualityShipmentBatch.objects.filter(pk=batch.pk).update(customer="华橡")
-        self.assertFalse(catalog())
+        returned, = [r for r in catalog() if r["queue"]]
+        self.assertEqual((returned["customer"], returned["order_id"]), ("B", None))
+        QualityShipmentBatch.objects.filter(pk=batch.pk).update(customer="未知")
+        self.assertFalse(any(r["queue"] for r in catalog()))

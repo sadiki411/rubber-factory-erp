@@ -12,6 +12,7 @@ from rest_framework.test import APITestCase
 from erp.permissions import BUSINESS_MANAGER_GROUP_NAME, READ_ONLY_GROUP_NAME, TABLET_GROUP_NAME
 from flowcards.models import StandardRevision
 from inventory.models import InventoryTransaction
+from production.models import ProductionRun
 from quality.models import QualityReworkCase, QualityReturnAllocation
 from quality.services import delivered_quantities_by_order
 from .models import BEIJING, DispatchEvent, DispatchRequest, SourceState, WorkLog
@@ -304,6 +305,110 @@ class DispatchTests(DispatchFixtures, APITestCase):
         c_case = self.piece_return(self.ship(self.c))
         self.route(f"piece:{c_case.pk}:{self.c.pk}", "SKIP", expected=400)
 
+    def test_live_run_allows_parallel_whole_check_trim_and_repeated_batches(self):
+        run = self.make_run(self.a)
+        ProductionRun.objects.filter(pk=run.pk).update(status="RUNNING", loaded_at=at(7), is_ledger_only=False)
+        key = f"run:{run.pk}:{self.a.pk}"
+        before = ProductionRun.objects.values().get(pk=run.pk)
+        check = self.start(key)
+        whole = self.start(key, process="WHOLE", employee_id=self.other.pk)
+        self.assertEqual(len([r for r in self.get_board()["logs"] if r["status"] == "ACTIVE"]), 2)
+        self.record("finish", whole)
+        self.assertEqual(WorkLog.objects.get(pk=check).status, "ACTIVE")
+        self.record("finish", check)
+        trim = self.start(key, at(10), process="TRIM")
+        self.record("finish", trim, at(11))
+        second = self.start(key, at(11))
+        self.assertNotEqual(self.record("finish", second, at(12))["stage"], "DONE")
+        self.assertEqual(before, ProductionRun.objects.values().get(pk=run.pk))
+        ProductionRun.objects.filter(pk=run.pk).update(status="COMPLETED", unloaded_at=at(12, 30))
+        final = self.start(key, at(13), process="WHOLE")
+        check = self.start(key, at(13), employee_id=self.other.pk)
+        self.record("finish", final, at(14))
+        self.assertEqual(self.record("finish", check, at(14))["stage"], "DONE")
+
+    def test_required_whole_can_run_with_manual_but_never_on_returns(self):
+        self.standard()
+        check = self.start(self.ak)
+        self.assertEqual(self.record("finish", check)["stage"], "WHOLE")
+        whole = self.start(self.ak, at(9), process="WHOLE")
+        self.start(self.ak, at(9), employee_id=self.other.pk, process="TRIM")
+        self.record("finish", whole, at(10))
+        case = self.piece_return(self.ship(self.a))
+        self.start(f"piece:{case.pk}:{self.a.pk}", at(11), process="WHOLE", expected=400)
+
+    def test_group_start_is_atomic_idempotent_and_uses_individual_shifts(self):
+        self.other.work_start_time, self.other.work_end_time = time(8), time(18)
+        self.other.save()
+        original = self.start(self.ak, at(17))
+        ids = [self.worker.pk, self.other.pk]
+        params = dict(source_key=self.ck, process="CHECK", employee_ids=ids)
+        for invalid in ([], [self.worker.pk] * 2, [self.worker.pk, 99999]):
+            self.cmd("start", at(18), expected=400, **{**params, "employee_ids": invalid})
+        self.cmd("start", at(18), expected=400, **params)
+        self.assertEqual(WorkLog.objects.get(pk=original).status, "ACTIVE")
+        self.assertEqual(DispatchRequest.objects.count(), 1)
+        token = str(uuid.uuid4())
+        first = self.cmd("start", at(18), overtime=True, request_id=token, **params)
+        self.assertEqual(first, self.cmd("start", at(18, 1), overtime=True, request_id=token, **params))
+        rows = [WorkLog.objects.get(pk=i) for i in first["log_ids"]]
+        self.assertEqual([(r.employee_id, r.started_at, r.overtime) for r in rows],
+                         [(ids[0], at(18), False), (ids[1], at(18), True)])
+        self.assertEqual(WorkLog.objects.get(pk=original).ended_at, at(18))
+        self.assertEqual(WorkLog.objects.count(), 3)
+        self.record("void", first["log_id"], at(18, 1))
+        self.assertEqual(WorkLog.objects.get(pk=original).status, "ACTIVE")
+        self.assertEqual(WorkLog.objects.get(pk=rows[1].pk).status, "ACTIVE")
+
+    def test_pack_correction_freezes_rate_and_clears_on_customer_change(self):
+        log = self.start(self.ck)
+        for invalid in ({"pack_count": 1}, {"output_pieces": 10}, {"pack_count": 0}, {"pack_count": 1.5}):
+            self.record("finish", log, expected=400, **invalid)
+        self.assertEqual(WorkLog.objects.get(pk=log).status, "ACTIVE")
+        self.product.pieces_per_pack = 120
+        self.product.save()
+        self.record("finish", log, pack_count=3, expected_pieces_per_pack=25, expected=409)
+        self.assertEqual(WorkLog.objects.get(pk=log).status, "ACTIVE")
+        self.record("pause", log)
+        self.record("finish", log, pack_count=3, expected_pieces_per_pack=120)
+        self.product.pieces_per_pack = 300
+        self.product.save()
+        details = dict(employee_id=self.worker.pk, source_key=self.ck, process="CHECK",
+                       started_at=at(8), ended_at=at(9))
+        self.record("edit", log, at(10), notes="更正", **details)
+        self.assertEqual(self.get_board()["logs"][0]["output_pieces"], 360)
+        self.record("edit", log, at(10), pack_count=4, expected_pieces_per_pack=120, **details)
+        row = self.get_board()["logs"][0]
+        self.assertEqual((row["pack_count"], row["pieces_per_pack_snapshot"], row["output_pieces"]), (4, 120, 480))
+        self.record("edit", log, at(11), **{**details, "source_key": self.ak})
+        self.assertIsNone(WorkLog.objects.get(pk=log).output_pieces)
+        audit = DispatchEvent.objects.filter(log_id=log, action="edit").latest("pk")
+        self.assertEqual(audit.before["output_pieces"], 480)
+        self.assertIsNone(audit.after["pack_count"])
+        self.record("edit", log, at(11), pack_count=1, expected=400, **{**details, "source_key": self.ak})
+
+    def test_b_optional_direct_or_packs_no_order_no_postings(self):
+        self.product.pieces_per_pack = 40
+        self.product.save()
+        key = f"product:{self.product.pk}:B"
+        log = self.start(key, temporary=True)
+        for fields in ({"pack_count": 2, "output_pieces": 3}, {"pack_count": 100000000}, {"output_pieces": -1}):
+            self.record("finish", log, expected=400, **fields)
+        self.record("finish", log, output_pieces=75)
+        self.assertEqual(self.get_board()["logs"][0]["output_pieces"], 75)
+        details = dict(employee_id=self.worker.pk, source_key=key, process="CHECK", started_at=at(8), ended_at=at(9))
+        self.record("edit", log, pack_count=2, **details)
+        row = WorkLog.objects.get(pk=log)
+        self.assertEqual((row.customer, row.order_id, row.pack_count, row.output_pieces), ("B", None, 2, 80))
+        self.record("edit", log, pack_count=None, **details)
+        self.assertIsNone(WorkLog.objects.get(pk=log).output_pieces)
+        self.assertFalse(InventoryTransaction.objects.exists())
+        b = self.order("TEST-B", "华橡")
+        formal = self.start(f"order:{b.pk}", at(10))
+        self.record("finish", formal, at(11))
+        self.assertIsNone(WorkLog.objects.get(pk=formal).output_pieces)
+        self.assertEqual(delivered_quantities_by_order([b.pk]).get(b.pk, 0), 0)
+
     def test_edit_recalculate_void_restore_audit_and_separate_sources(self):
         self.route(self.ak)
         log = self.start(self.ak, version=1)
@@ -348,15 +453,15 @@ class DispatchTests(DispatchFixtures, APITestCase):
         self.assertEqual(WorkLog.objects.get(pk=second).effective_seconds, 600)
         self.assertTrue(DispatchEvent.objects.filter(action="restore_switch", log_id=first).exists())
 
-    def test_void_required_whole_after_route_reinstates_gate(self):
+    def test_void_required_whole_reinstates_prompt_without_interrupting_another_worker(self):
         self.standard()
         whole = self.start(self.ak, process="WHOLE")
         self.record("finish", whole)
         self.route(self.ak, "MANUAL", version=1, when=at(9))
         follow = self.start(self.ak, at(10), version=2)
         self.assertEqual(self.record("void", whole, at(11))["stage"], "WHOLE")
-        self.assertEqual(WorkLog.objects.get(pk=follow).status, "PAUSED")
-        self.start(self.ak, at(11), version=3, expected=400)
+        self.assertEqual(WorkLog.objects.get(pk=follow).status, "ACTIVE")
+        self.start(self.ak, at(11), version=3, employee_id=self.other.pk, process="WHOLE")
         self.route(self.ak, "DONE", version=3, when=at(11), expected=400)
 
     def test_cancelled_source_clock_can_still_be_stopped_and_reassigned(self):
@@ -404,7 +509,7 @@ class DispatchTests(DispatchFixtures, APITestCase):
         self.assertFalse(self.client.get("/api/auth/session/").json()["authenticated"])
 
     def test_out_of_scope_and_forged_sources_cannot_create_dispatch(self):
-        b = self.order("TEST-B", source="华橡")
+        b = self.order("TEST-UNKNOWN", source="未确认")
         self.start(f"order:{b.pk}", process="REWORK", temporary=True, expected=400)
         self.assertFalse(WorkLog.objects.exists())
         self.assertNotIn(b.order_no, str(self.get_board()))

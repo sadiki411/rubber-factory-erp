@@ -20,6 +20,7 @@ export function ProductCard({ source: s, badge = true }: { source: Source; badge
     <span className="dp-order">{sourceParts(s).map((part, i) =>
       <span key={i}>{i > 0 && ' · '}{part}</span>)}</span>
     {s.group === 'DONE' && <b className="dp-time">下机 {beijingTime(s.completed_at)}</b>}
+    {s.group === 'LIVE' && <b className="dp-time">{s.run_id ? '生产中可提前领检' : '开放订单'}</b>}
     {s.group === 'RETURN' && <span className="dp-qty">{s.combined ? '本项次退回' : '退回'} {quantity(s.pieces)} 件</span>}
     {s.run_id != null && <span className="dp-qty">
       {s.combined && '多单共用 · 任务合计 '}{quantity(s.molds)} 模 · 折算 {quantity(s.pieces)} 件

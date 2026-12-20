@@ -66,6 +66,7 @@ export function ProductSpecificationsPage() {
     { title: '规格', dataIndex: 'specification', width: 180, render: exactText },
     { title: '材质 / 胶料', dataIndex: 'material', width: 140, render: exactText },
     { title: '默认品检', key: 'inspection', width: 110, render: (_, row) => inspectionModeLabels[row.default_inspection_mode ?? 'UNSET'] },
+    { title: '每包固定件数', dataIndex: 'pieces_per_pack', width: 125, render: value => value ?? '未设置' },
     { title: '最新成品单重', key: 'unit_weight', width: 135, render: (_, row) => row.latest_unit_weight_g == null ? '-' : `${row.latest_unit_weight_g} g/件` },
     { title: '导入料长 / 料重', key: 'material', width: 190, render: (_, row) => <span>{exactText(row.material_length)}<br /><Typography.Text type="secondary">{exactText(row.cut_weight)}</Typography.Text></span> },
     { title: '实际切料长 / 料重', key: 'actual_material', width: 190, render: (_, row) => <span>{exactText(row.actual_material_length)}<br /><Typography.Text type="secondary">{exactText(row.actual_cut_weight)}</Typography.Text></span> },
@@ -114,6 +115,7 @@ export function ProductSpecificationsPage() {
                   <span><small>导入料长 / 料重</small><b>{exactText(record.material_length)} / {exactText(record.cut_weight)}</b></span>
                   <span><small>模具资料</small><b>{moldDetailsText(record)}</b></span>
                   <span><small>默认品检</small><b>{inspectionModeLabels[record.default_inspection_mode ?? 'UNSET']}</b></span>
+                  <span><small>每包固定件数</small><b>{record.pieces_per_pack ?? '未设置'}</b></span>
                 </div>
                 <MaterialLayoutSummary record={record} />
                 {!readOnly && <Button block icon={<EditOutlined />} onClick={(event) => { event.stopPropagation(); openForm(record) }}>编辑资料</Button>}
@@ -123,7 +125,7 @@ export function ProductSpecificationsPage() {
         />
       ) : (
         <Card className="data-card" styles={{ body: { padding: 0 } }}>
-          <Table rowKey="id" loading={specificationsQuery.isLoading} dataSource={specificationsQuery.data || []} columns={columns} scroll={{ x: 2575 }} pagination={{ pageSize: 20, showSizeChanger: true, showTotal: (total) => `共 ${total} 条` }} />
+          <Table rowKey="id" loading={specificationsQuery.isLoading} dataSource={specificationsQuery.data || []} columns={columns} scroll={{ x: 2700 }} pagination={{ pageSize: 20, showSizeChanger: true, showTotal: (total) => `共 ${total} 条` }} />
         </Card>
       )}
 
@@ -131,6 +133,7 @@ export function ProductSpecificationsPage() {
         {viewing && <>
           {viewing.image && <Image src={viewing.image} alt="产品照片" width={160} />}
           <Typography.Paragraph>默认品检方式 · {inspectionModeLabels[viewing.default_inspection_mode ?? 'UNSET']}</Typography.Paragraph>
+          <Typography.Paragraph>每包固定件数 · {viewing.pieces_per_pack ?? '未设置'}</Typography.Paragraph>
           <ProductStandardsPanel productId={viewing.id} />
           <MaterialLayoutSummary record={viewing} />
           <Descriptions column={1} bordered size="small" items={[

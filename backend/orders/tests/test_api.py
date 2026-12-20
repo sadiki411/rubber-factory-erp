@@ -56,6 +56,40 @@ class BusinessApiTests(APITestCase):
         revision.refresh_from_db()
         self.assertEqual((revision.status, revision.whole_mold, revision.snapshot), ("ACTIVE", "REQUIRED", {"criteria": []}))
 
+    def test_pieces_per_pack_is_optional_audited_and_clearable(self):
+        url = "/api/orders/product-specifications/"
+        created = self.client.post(url, {"specification": "每包件数测试"}, format="json")
+        self.assertEqual(created.status_code, 201, created.content)
+        self.assertIsNone(created.json()["pieces_per_pack"])
+        product_id = created.json()["id"]
+        detail = f"{url}{product_id}/"
+        for payload, fmt, expected in [
+            ({"pieces_per_pack": 500}, "json", 500),
+            ({"notes": "保留原配置"}, "json", 500),
+            ({"pieces_per_pack": ""}, "multipart", None),
+            ({"pieces_per_pack": "300"}, "multipart", 300),
+            ({"pieces_per_pack": None}, "json", None),
+        ]:
+            result = self.client.patch(detail, payload, format=fmt)
+            self.assertEqual(result.status_code, 200, result.content)
+            self.assertEqual(result.json()["pieces_per_pack"], expected)
+            self.assertEqual(result.json()["normalized_key"], created.json()["normalized_key"])
+        revisions = BusinessRecordRevision.objects.filter(record_id=product_id)
+        self.assertEqual(revisions.first().changes["pieces_per_pack"], {"from": 300, "to": None})
+        self.assertIsNone(revisions.get(action=BusinessRecordRevision.Action.CREATE).snapshot["pieces_per_pack"])
+
+    def test_invalid_pack_sizes_cannot_replace_valid_product_setting(self):
+        product = ProductSpecification.objects.create(specification="有效包规", pieces_per_pack=30)
+        url = f"/api/orders/product-specifications/{product.pk}/"
+        for invalid in (0, -1, 1.5, True, "两包", 2_147_483_648):
+            with self.subTest(invalid=invalid):
+                response = self.client.patch(url, {"pieces_per_pack": invalid}, format="json")
+                self.assertEqual(response.status_code, 400, response.content)
+                self.assertIn("pieces_per_pack", response.json())
+        product.refresh_from_db()
+        self.assertEqual(product.pieces_per_pack, 30)
+        self.assertFalse(BusinessRecordRevision.objects.filter(record_id=product.pk).exists())
+
     def test_product_specification_crud_is_audited_and_cannot_be_deleted(self):
         mold_model = MoldModel.objects.create(
             code="API-MOLD-MODEL-001",

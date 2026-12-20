@@ -61,14 +61,102 @@ def _calculate(row, amount, basis):
     row["note"] = basis
 
 
+def _order_output(row, *, net, entered, data, compatible, machine):
+    """Dispatch entries never change fulfilment, remaining pieces or OR-04."""
+    customer = row["customer"]
+    amount, basis = net, "本项次净交付"
+    if customer == "B" and net is None:
+        amount, basis = entered, "无出货记录 · 采用派工填报"
+    elif customer == "C":
+        # Inventory receipts lack a durable order FK. Use only the explicit
+        # remainder from this order, never a stock balance or personal packs.
+        if data["combined"] and (not compatible or data["remaining_quantity"]):
+            row["note"] = "剩余合格件按合并组记录 · 不拆单计算团队时效"
+            return
+        if net is not None or data["remaining_recorded"]:
+            amount = (net or 0) + data["remaining_quantity"]
+        shipped = net if net is not None else "未登记"
+        remaining = data["remaining_quantity"] if data["remaining_recorded"] else "未填按 0"
+        basis = f"净交付 {shipped} + 订单剩余合格 {remaining}"
+    if machine:
+        row["output"] = amount
+        row["note"] = f"{basis} · 含机检，人工时效待核"
+    else:
+        _calculate(row, amount, basis)
+
+
+def _product_output(product, rows, yields, net):
+    """Sum distinct order outputs before division. A group remainder counts once."""
+    amounts, counted = [], set()
+    unlinked = missing = False
+    for oid, row in rows.items():
+        if oid is None and row["customer"] != "B":
+            unlinked = True
+            continue
+        if row["output"] is not None:
+            amounts.append(row["output"])
+            continue
+        data = yields.get(oid)
+        if not (row["customer"] == "C" and data and data["combined"] and data["remaining_quantity"]):
+            missing = True
+            continue
+        # Every group member must have dispatch hours under the exact same
+        # customer and product. Never spread the remainder by order.
+        if data["group_key"] in counted:
+            continue
+        if not set(data["order_ids"]) <= rows.keys():
+            product["note"] = "合并组缺少同客户同产品的人工项次 · 产出待核"
+            return
+        counted.add(data["group_key"])
+        amounts.append(sum(net[i] for i in data["order_ids"]) + data["remaining_quantity"])
+    basis = {
+        "A": "各项次净交付合计",
+        "B": "按项次优先用净交付，无出货记录或无单用派工填报",
+        "C": "净交付加剩余合格件，合并组只计一次",
+    }[product["customer"]]
+    _calculate(product, sum(amounts) if amounts else None, basis)
+    if unlinked:
+        product["note"] += " · 含未关联订单的工时"
+    if missing and amounts:
+        product["note"] += " · 部分项次产出未登记"
+
+
+def _person_output(row, order_ids, processes, attributed, has_shipment, entered):
+    customer, pid, employee = row["customer"], row["product_id"], row["employee_id"]
+    amounts = []
+    for oid in order_ids:
+        if oid and "MACHINE" in processes[oid]:
+            continue
+        if customer == "C" or (customer == "B" and oid not in has_shipment):
+            amount = entered.get((customer, pid, oid, employee))
+        else:
+            amount = attributed.get((oid, employee))
+        if amount is not None:
+            amounts.append(amount)
+    basis = {
+        "A": "仅本人明确归属的净交付 · 多人出货不均摊",
+        "B": "本人净交付，无出货记录或无单用本人填报",
+        "C": "本人登记包数 × 当次每包件数",
+    }[customer]
+    _calculate(row, sum(amounts) if amounts else None, basis)
+    if None in order_ids:
+        row["note"] += " · 含未关联订单的工时"
+    if any("MACHINE" in processes[i] for i in order_ids if i):
+        row["note"] += " · 含机检项次的人工工时，机检产出另列"
+    if amounts and len(amounts) < len(order_ids):
+        row["note"] += " · 部分项次无可归属产出"
+
+
 def build_report(records):
     """Whole-order lifetime. Never divide all-time shipments by a date-filtered shift."""
     now = timezone.now()
-    logs = [r for r in records if r.status != WorkLog.Status.VOID and r.customer in ("A", "C")]
+    logs = [r for r in records if r.status != WorkLog.Status.VOID and r.customer in ("A", "B", "C")]
     ids = {r.order_id for r in logs if r.order_id}
     orders = {o.pk: o for o in orders_with_identity().filter(pk__in=ids).exclude(status="CANCELLED")
               if customer_for(o)}
-    by_order, manual, machine = {}, {}, {}
+    by_order, products, manual, machine = {}, {}, {}, {}
+    entered_team, entered_person = defaultdict(int), defaultdict(int)
+    product_orders = defaultdict(dict)
     manual_orders, machine_orders = defaultdict(set), defaultdict(set)
     processes = defaultdict(set)
     for log in logs:
@@ -80,12 +168,14 @@ def build_report(records):
         if oid:
             processes[oid].add(log.process)
         key = (log.customer, pid, oid)
+        mp = (log.customer, pid)
         if key not in by_order:
             by_order[key] = _metric(log, by_order=True)
+        if mp not in products:
+            products[mp] = _metric(log)
         row = by_order[key]
         row["seconds"][log.process] += elapsed
         if log.process == WorkLog.Process.MACHINE:
-            mp = (log.customer, pid)
             if mp not in machine:
                 machine[mp] = _metric(log)
             machine_orders[mp].add(oid)
@@ -93,13 +183,15 @@ def build_report(records):
             machine[mp]["total_seconds"] += elapsed
         else:
             row["total_seconds"] += elapsed
-            if log.customer == "A":
-                ep = (log.employee_id, pid)
-                if ep not in manual:
-                    manual[ep] = _metric(log, by_employee=True)
-                manual_orders[ep].add(oid)
-                manual[ep]["seconds"][log.process] += elapsed
-                manual[ep]["total_seconds"] += elapsed
+            ep = (log.customer, pid, log.employee_id)
+            if ep not in manual:
+                manual[ep] = _metric(log, by_employee=True)
+            manual_orders[ep].add(oid)
+            manual[ep]["seconds"][log.process] += elapsed
+            manual[ep]["total_seconds"] += elapsed
+            if log.customer in ("B", "C") and log.output_pieces is not None:
+                entered_person[(*key, log.employee_id)] += log.output_pieces
+                entered_team[key] += log.output_pieces
 
     shares = {}
     net = delivered_quantities_by_order(processes, attributed_shipments=shares)
@@ -110,9 +202,20 @@ def build_report(records):
     # yield between customers or combine now-unrelated product archives.
     extra = {oid for data in yields.values() for oid in data["order_ids"]} - orders.keys()
     orders.update({o.pk: o for o in orders_with_identity().filter(pk__in=extra)})
-    for (_, _, oid), row in by_order.items():
+    for key, row in by_order.items():
+        customer, pid, oid = key
+        mp = (customer, pid)
+        has_machine = oid is not None and "MACHINE" in processes[oid]
+        if not has_machine:
+            product_orders[mp][oid] = row
+            products[mp]["total_seconds"] += row["total_seconds"]
+            for process, seconds in row["seconds"].items():
+                products[mp]["seconds"][process] += seconds
         if oid is None:
-            row["note"] = "产品工时 · 未关联订单"
+            if customer == "B":
+                _calculate(row, entered_team.get(key), "无单作业 · 派工填报")
+            else:
+                row["note"] = "产品工时 · 未关联订单"
             continue
         data = yields[oid]
         row["combined"] = data["combined"]
@@ -123,22 +226,9 @@ def build_report(records):
         )
         if compatible_group:
             row["yield_percent"] = data["yield_percent"]
-        if row["customer"] == "A":
-            row["output"] = net[oid] if oid in has_shipment else None
-            row["note"] = "本项次净交付 · 个人时效另列"
-        elif "MACHINE" in processes[oid]:
-            row["note"] = "含机检 · 不把整单出货分给人工"
-        elif data["combined"] and (not compatible_group or data["remaining_quantity"]):
-            row["note"] = "剩余合格件按合并组记录 · 不拆单计算团队时效"
-        else:
-            # Inventory receipts have no durable order FK. The OR-04 remaining
-            # quantity is the explicit order fact, not a same-spec stock balance.
-            amount = None
-            if oid in has_shipment or data["remaining_recorded"]:
-                amount = net[oid] + data["remaining_quantity"]
-            shipped = net[oid] if oid in has_shipment else "未登记"
-            remaining = data["remaining_quantity"] if data["remaining_recorded"] else "未填按 0"
-            _calculate(row, amount, f"团队 · 净交付 {shipped} + 订单剩余合格 {remaining}")
+        _order_output(row, net=net[oid] if oid in has_shipment else None,
+                      entered=entered_team.get(key), data=data, compatible=compatible_group,
+                      machine=has_machine)
         if not compatible_group:
             row["note"] += " · 合并组客户或产品不一致，良率待核"
         elif data["scope_changed"] or data["source_changed"]:
@@ -147,19 +237,16 @@ def build_report(records):
             row["note"] += " · 良率超过 100%，请核对"
 
     mixed = {oid for oid, stages in processes.items() if {"CHECK", "MACHINE"} <= stages}
+    for key, row in products.items():
+        _product_output(row, product_orders[key], yields, net)
+        if key in machine:
+            row["note"] += " · 含机检的项次另列"
     for key, row in manual.items():
-        employee_id, _ = key
         order_ids = manual_orders[key]
         if mixed & order_ids:
             row["note"] = "同项次有人工初检和机检 · 产出归属待核"
             continue
-        counts = [attributed[oid, employee_id] for oid in order_ids
-                  if oid and "MACHINE" not in processes[oid] and (oid, employee_id) in attributed]
-        _calculate(row, sum(counts) if counts else None, "仅本人明确归属的净交付 · 多人出货不均摊")
-        if None in order_ids:
-            row["note"] += " · 含未关联订单的工时"
-        if any("MACHINE" in processes[i] for i in order_ids if i):
-            row["note"] += " · 含机检项次的人工工时，机检产出另列"
+        _person_output(row, order_ids, processes, attributed, has_shipment, entered_person)
     for key, row in machine.items():
         order_ids = machine_orders[key]
         if mixed & order_ids:
@@ -167,4 +254,5 @@ def build_report(records):
             continue
         counts = [net[oid] for oid in order_ids if oid in has_shipment]
         _calculate(row, sum(counts) if counts else None, "机检项次净交付 ÷ 机检工时")
-    return {"orders": list(by_order.values()), "manual": list(manual.values()), "machine": list(machine.values())}
+    return {"orders": list(by_order.values()), "products": list(products.values()),
+            "manual": list(manual.values()), "machine": list(machine.values())}

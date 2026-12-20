@@ -4,12 +4,13 @@ import { Modal } from 'antd'
 import { useEffect, useState } from 'react'
 import { ChooseRoute, People, Resume, Start, type Panel } from './Actions'
 import { DispatchAudit, DispatchReport } from './DispatchReport'
-import { beijingTime, steps } from './format'
+import { beijingTime, customers, steps } from './format'
 import { ProductCard } from './ProductCard'
-import { Queue } from './Queue'
+import { ProductList, Queue } from './Queue'
 import { RecordEditor } from './RecordEditor'
 import { Records } from './Records'
 import { denied, useDispatch } from './useDispatch'
+import type { CustomerFilter, Source } from './types'
 import './dispatch.css'
 
 interface Props {
@@ -43,15 +44,22 @@ function FullScreen() {
 
 export default function DispatchPage({ manager, readOnly, onLogout }: Props) {
   const [screen, setScreen] = useState<keyof typeof screens>('manual')
+  const [customer, setCustomer] = useState<CustomerFilter>('AC')
   const [selected, setSelected] = useState<number>()
-  const [latest, setLatest] = useState<number | null>(null)
+  const [latest, setLatest] = useState<number[]>([])
   const [panel, setPanel] = useState<Panel>()
   const [logoutError, setLogoutError] = useState(false)
   const client = useQueryClient()
-  const { query, send, busy, error, notice, clear, uncertain, retry } = useDispatch(manager, readOnly, (result, board) => {
+  const { query, send, busy, error, notice, clear, uncertain, retry } = useDispatch(manager, readOnly, (result, action, board) => {
     const source = board?.sources.find(s => s.key === result.source_key)
-    setLatest(result.log_id)
-    setPanel(source?.stage === 'CHOOSE' && result.stage === 'CHOOSE' ? { kind: 'route', source } : undefined)
+    if (action === 'finish' || action === 'pause' || action === 'void') {
+      // Leave the other workers' forms mounted, including any unsubmitted counts.
+      setLatest(ids => ids.filter(id => id !== result.log_id))
+    } else {
+      setLatest(result.log_ids ?? (result.log_id == null ? [] : [result.log_id]))
+    }
+    const choose = (action === 'finish' || action === 'route') && result.stage === 'CHOOSE'
+    setPanel(choose && source?.stage === 'CHOOSE' ? { kind: 'route', source } : undefined)
     setSelected(undefined)
   })
   function open(next?: Panel) {
@@ -68,18 +76,21 @@ export default function DispatchPage({ manager, readOnly, onLogout }: Props) {
     {onLogout && <button onClick={() => void onLogout()}>退出登录</button>}
   </div>
   const machine = manager && screen === 'machine'
-  const logs = board.logs.filter(log => manager || log.process !== 'MACHINE')
-  const active = logs.filter(log => log.status === 'ACTIVE')
+  const inScope = (s: Source) => customer === 'AC' ? s.customer === 'A' || s.customer === 'C' : s.customer === customer
+  const sources = board.sources.filter(inScope)
+  const visible = board.logs.filter(log => manager || log.process !== 'MACHINE')
+  const logs = visible.filter(log => inScope(log.source))
+  const working = visible.filter(log => log.status === 'ACTIVE')
+  const active = working.filter(log => inScope(log.source))
   const current = active.filter(log => machine ? log.process === 'MACHINE' :
-    log.process !== 'MACHINE' && (selected ? log.employee_id === selected : log.id === latest))
+    log.process !== 'MACHINE' && (selected ? log.employee_id === selected : latest.includes(log.id)))
   // Only the server can distinguish an outstanding pause from a segment already continued.
   const runningKeys = new Set(current.map(log => log.source.key))
   const paused = machine ? logs.filter(log => log.machine_pending && log.process === 'MACHINE'
     && log.status === 'PAUSED' && log.source.stage === 'MACHINE' && !log.source.archived && !runningKeys.has(log.source.key)) : []
   const occupied = new Set([...runningKeys, ...paused.map(log => log.source.key)])
-  const waiting = machine ? board.sources.filter(s => !occupied.has(s.key)) : board.sources
+  const waiting = machine ? sources.filter(s => !occupied.has(s.key)) : sources
   const chosen = board.employees.find(e => e.id === selected)
-  const products = board.sources.filter(s => s.group === 'PRODUCT')
   const shared = { board, manager, send, open, readOnly }
   const refreshError = (query.error || query.isPaused) && <div className="dp-alert" role="alert">刷新失败，显示上次读取结果。请联网后刷新再操作。</div>
   const feedback = uncertain
@@ -104,16 +115,25 @@ export default function DispatchPage({ manager, readOnly, onLogout }: Props) {
           {screens[k]}
         </button>)}
     </nav>
+    {screen !== 'audit' && <div role="group" aria-label="筛选客户" className="dp-options dp-customers">
+      {(['AC', 'A', 'C', 'B'] as const).map(key =>
+        <button key={key} aria-pressed={customer === key} disabled={busy || !!uncertain}
+          onClick={() => { setCustomer(key); setSelected(undefined); clear() }}>
+          {key === 'AC' ? '翔邦 + 艾斯霖' : customers[key]}
+        </button>)}
+    </div>}
     {!panel && <>{refreshError}{feedback}</>}
     <fieldset disabled={busy || !!uncertain || !!query.error || query.isPaused}>
       {(screen === 'manual' || machine) && <>
         {!machine && !readOnly && <section>
           <div className="dp-split">
             <h2><i>1</i> 选人</h2>
-            <button className="dp-accent" onClick={() => open({ kind: 'temporary' })}><PlusCircleFilled /> 临时返工/补检</button>
+            <button className="dp-accent" onClick={() => open({ kind: 'temporary' })}><PlusCircleFilled />
+              {customer === 'B' ? ' 华橡无单派工 / 返工' : ' 临时返工/补检'}
+            </button>
           </div>
-          <People employees={board.employees} active={active} selected={selected}
-            choose={id => { setLatest(null); clear(); setSelected(id === selected ? undefined : id) }} />
+          <People employees={board.employees} active={active} selected={selected ? [selected] : []}
+            choose={id => { setLatest([]); clear(); setSelected(id === selected ? undefined : id) }} />
           {!current.length && active.some(log => log.process !== 'MACHINE') && <small>点正在做的人员，可暂停、完工或撤回。</small>}
         </section>}
         {!!current.length && <section>
@@ -129,31 +149,27 @@ export default function DispatchPage({ manager, readOnly, onLogout }: Props) {
           <h2><i>2</i> {chosen ? '给' + chosen.name + '选产品' : '点产品，选工序'}</h2>
           {chosen && <button onClick={() => setSelected(undefined)}>取消选人</button>}
         </div>}
-        <Queue sources={waiting} machine={machine} {...shared} />
+        <Queue key={screen + customer} sources={waiting} active={active} machine={machine} {...shared} />
       </>}
-      {screen === 'records' && <Records logs={logs} history {...shared} />}
-      {screen === 'recovery' && <Queue sources={board.sources} recovery {...shared} />}
-      {manager && screen === 'report' && <DispatchReport />}
+      {screen === 'records' && <Records key={customer} logs={logs} history {...shared} />}
+      {screen === 'recovery' && <Queue key={customer} sources={sources} active={active} recovery {...shared} />}
+      {manager && screen === 'report' && <DispatchReport customer={customer} />}
       {manager && screen === 'audit' && <DispatchAudit />}
     </fieldset>
-    {panel && <Modal open centered width={panel.kind === 'temporary' ? 970 : panel.kind === 'edit' ? 710 : 590} footer={null} closable={false}
+    {panel && <Modal open centered width={panel.kind === 'temporary' ? 970 : panel.kind === 'edit' ? 710 :
+      panel.kind === 'start' && !panel.machine ? 890 : 590} footer={null} closable={false}
       styles={{ container: { background: '#ffffff' }, mask: { background: 'rgba(15,33,29,0.55)' } }}
       mask={{ closable: false }} keyboard={!busy && !uncertain} onCancel={() => open()}
       title={<div className="dp dp-split">
         <button disabled={busy || !!uncertain} onClick={() => open(panel.kind === 'start' && panel.temporary ? { kind: 'temporary' } : undefined)}>返回</button>
-        <h2>{titles[panel.kind]}</h2>
+        <h2>{panel.kind === 'temporary' && customer === 'B' ? '选华橡产品' : titles[panel.kind]}</h2>
       </div>}>
       <div className="dp dp-modal">
         {refreshError}
         {feedback}
         <fieldset disabled={busy || !!uncertain || !!query.error || query.isPaused}>
-          {panel.kind === 'temporary' && <div className="dp-grid">
-            {!products.length && <p>暂无可选产品，请先检查翔邦或艾斯霖产品档案。</p>}
-            {products.map(source => <button className="dp-box dp-select-product" key={source.key} onClick={() => open({ kind: 'start', source, temporary: true })}>
-              <ProductCard source={source} badge={false} />
-            </button>)}
-          </div>}
-          {panel.kind === 'start' && <Start panel={panel} board={board} active={active} selected={chosen?.id} send={send} />}
+          {panel.kind === 'temporary' && <ProductList sources={sources} open={open} />}
+          {panel.kind === 'start' && <Start panel={panel} board={board} active={working} selected={chosen?.id} send={send} />}
           {panel.kind === 'resume' && <Resume log={panel.log} board={board} send={send} />}
           {panel.kind === 'route' && <ChooseRoute source={panel.source} send={send} />}
           {panel.kind === 'edit' && <RecordEditor log={panel.log} board={board} manager={manager} send={send} />}

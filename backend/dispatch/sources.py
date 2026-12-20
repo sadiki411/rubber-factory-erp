@@ -17,18 +17,26 @@ from quality.models import (
 from quality.services import PENDING_RETURN_STATUSES
 
 
-CUSTOMERS = {"翔邦": "A", "艾斯霖": "C"}
+CUSTOMERS = {"翔邦": "A", "华橡": "B", "艾斯霖": "C"}
 
 
-def _excluded(value):
-    return "华橡" in value or value.strip().upper() == "B"
+def _explicit(value):
+    label = (value or "").strip().upper()
+    return "B" if label == "B" else CUSTOMERS.get(label)
 
 
 def customer_for(order):
-    # Explicit exclusion takes precedence even on a conflicting imported document.
-    if _excluded(order.source_system) or _excluded(order.customer_code):
+    # Keep the broader dispatch scope local. Never enable automatic allocation
+    # of new customers in the order, warehouse or shipment applications.
+    original = CUSTOMERS.get(order_customer_key(order))
+    labels = {_explicit(order.source_system), _explicit(order.customer_code)} - {None}
+    if "B" in labels:
+        imported = any(batch and batch.source_type in ("FACTORY_WORK_CONTACT", "PURCHASE_ORDER_IMAGES")
+                       for batch in (order.source_batch, order.last_source_batch))
+        return "B" if not imported and labels == {"B"} else None
+    if any("华橡" in (v or "") for v in (order.source_system, order.customer_code)):
         return None
-    return CUSTOMERS.get(order_customer_key(order))
+    return original if not labels or labels == {original} else None
 
 
 def orders_with_identity(*extra_fields):
@@ -151,8 +159,7 @@ def _returns(orders, products):
     ))
     for row, shares, unresolved in _return_shares(cases, rows):
         batch_customer = row["shipment_batch__customer"] or ""
-        if _excluded(batch_customer):
-            continue
+        explicit = _explicit(batch_customer)
         case_id = row["id"]
         for oid, pieces in shares.items():
             order = orders.get(oid)
@@ -170,8 +177,8 @@ def _returns(orders, products):
                         continue
                     customer, pid = identities.pop()
                     product = products[pid]
-                elif batch_customer in CUSTOMERS:
-                    customer = CUSTOMERS[batch_customer]
+                elif explicit:
+                    customer = explicit
                     pids = {row["shipment_batch__supplement__issue__product_id"],
                             row["shipment_batch__product_specification_id"],
                             row["shipment_line__product_specification_id"]} - {None}
@@ -179,6 +186,8 @@ def _returns(orders, products):
                         product = products.get(pids.pop())
                 if not product:
                     continue
+            if explicit and explicit != (customer_for(order) if order else customer):
+                continue
             yield dict(
                 order=order, product=product, customer=customer,
                 key=f"return:{case_id}:{oid or 0}", group="RETURN",
@@ -200,11 +209,15 @@ def catalog():
     """Publish only fields needed by the tablet. No financial, staff or shipment payloads."""
     products = ProductSpecification.objects.filter(is_active=True).only(
         "id", "customer_product_no", "specification", "material", "main_image", "default_inspection_mode",
+        "pieces_per_pack",
     ).in_bulk()
     orders = {o.pk: o for o in orders_with_identity().exclude(status="CANCELLED").filter(
         product_specification_id__in=products,
     ).order_by("due_date", "id") if customer_for(o)}
     product_choices = {(o.product_specification_id, customer_for(o)) for o in orders.values()}
+    # B may have no ERP order. These are choices for an explicit, unlinked
+    # clock only, never an assertion that a product or an order belongs to B.
+    product_choices.update((pid, "B") for pid in products)
     standards = defaultdict(list)
     for revision in StandardRevision.objects.filter(status="ACTIVE", product_id__in=products).order_by("-version"):
         standards[revision.product_id].append(revision)
@@ -236,6 +249,7 @@ def catalog():
             "return_id": None, "piece_return_id": None, "return_no": "",
             "order_no": order.order_no if order else "", "item_no": order.item_no if order else "",
             "specification": product.specification, "material": product.material,
+            "pieces_per_pack": product.pieces_per_pack,
             "photo": product.main_image.url if product.main_image else "", "mode": product.default_inspection_mode,
             "whole_mold": whole[scope], "molds": None, "pieces": None, "completed_at": None,
             "combined": False, **values,

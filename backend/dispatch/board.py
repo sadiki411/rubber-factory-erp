@@ -67,6 +67,8 @@ def public_log(row, src, now):
         "status": "PAUSED" if stopped else row.status,
         "effective_seconds": row.elapsed(now), "overtime": row.overtime,
         "auto_paused": stopped or row.auto_paused, "notes": row.notes,
+        "pack_count": row.pack_count, "pieces_per_pack_snapshot": row.pieces_per_pack_snapshot,
+        "output_pieces": row.output_pieces,
     }
 
 
@@ -88,6 +90,7 @@ def source_for_log(row, items):
         "order_no": "", "item_no": "", "return_no": "", "specification": f"原产品 #{row.product_id}",
         "material": "", "photo": "", "mode": "UNSET", "whole_mold": "UNKNOWN",
         "completed_at": None, "pieces": None, "molds": None, "combined": False,
+        "pieces_per_pack": None,
         "stage": Stage.DONE, "version": 0,
     }
 

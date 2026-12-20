@@ -44,7 +44,7 @@ class WorkLog(models.Model):
     version = models.PositiveIntegerField(default=1)
     source_key = models.CharField(max_length=100, db_index=True)
     temporary = models.BooleanField(default=False)
-    customer = models.CharField(max_length=1, choices=[("A", "翔邦"), ("C", "艾斯霖")])
+    customer = models.CharField(max_length=1, choices=[("A", "翔邦"), ("B", "华橡"), ("C", "艾斯霖")])
     product = models.ForeignKey("orders.ProductSpecification", on_delete=models.PROTECT)
     order = models.ForeignKey("quality.QualityOrder", on_delete=models.PROTECT, null=True)
     run = models.ForeignKey("production.ProductionRun", on_delete=models.PROTECT, null=True)
@@ -63,6 +63,10 @@ class WorkLog(models.Model):
     overtime = models.BooleanField(default=False)
     auto_paused = models.BooleanField(default=False)
     notes = models.CharField(max_length=500, blank=True)
+    # Optional personal output for time reports only. Never a stock or shipment posting.
+    pack_count = models.PositiveIntegerField(null=True, blank=True)
+    pieces_per_pack_snapshot = models.PositiveIntegerField(null=True, blank=True)
+    output_pieces = models.PositiveIntegerField(null=True, blank=True)
     # Exact, versioned predecessor of a switch, for safe immediate undo.
     switched_from = models.ForeignKey("self", null=True, on_delete=models.PROTECT)
     switched_version = models.PositiveIntegerField(null=True)

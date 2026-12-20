@@ -150,6 +150,7 @@ class ProductSpecificationSerializer(AuditedModelSerializer):
             "forming_material_weight_g",
             "image",
             "default_inspection_mode",
+            "pieces_per_pack",
             "remove_image",
             "strip_count",
             "primary_curing",
