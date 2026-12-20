@@ -300,6 +300,56 @@ class MoldMovement(models.Model):
         raise ValidationError("模具操作历史不可删除。")
 
 
+class CavityMap(TimeStampedModel):
+    mold = models.OneToOneField(MoldAsset, related_name="cavity_map", on_delete=models.PROTECT)
+    layout = models.JSONField()
+    revision = models.PositiveIntegerField(default=0)
+
+
+class CavityPoint(models.Model):
+    class Status(models.TextChoices):
+        OPEN = "OPEN_REPAIR", "待修"
+        DEAD = "DEAD_CAVITY", "死定点"
+        FIXED = "FIXED", "已修好"
+        CLEAR = "CLEAR", "正常"
+
+    diagram = models.ForeignKey(CavityMap, related_name="points", on_delete=models.PROTECT)
+    code = models.CharField(max_length=16)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.CLEAR)
+    face = models.CharField(max_length=8, blank=True)
+    defect = models.CharField(max_length=16, blank=True)
+    note = models.CharField(max_length=300, blank=True)
+    method = models.CharField(max_length=300, blank=True)
+    repairs = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["diagram", "code"], name="unique_cavity_coordinate"),
+        ]
+
+
+class CavityEvent(models.Model):
+    diagram = models.ForeignKey(CavityMap, related_name="events", on_delete=models.PROTECT)
+    code = models.CharField(max_length=16, blank=True)
+    action = models.CharField(max_length=24)
+    before = models.JSONField(default=dict)
+    after = models.JSONField(default=dict)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-id"]
+        indexes = [models.Index(fields=["diagram", "code", "-id"], name="cavity_history")]
+
+    def save(self, *args, **kwargs):
+        if self.pk:
+            raise ValidationError("穴位履历不可修改，请通过更正或撤回留痕。")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("穴位履历不可删除。")
+
+
 class ImportBatch(models.Model):
     class Kind(models.TextChoices):
         STANDARD = "STANDARD", "标准模板"

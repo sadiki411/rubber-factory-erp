@@ -235,6 +235,7 @@ export const authApi = {
 }
 
 export interface MoldFilters {
+  repair_only?: 1
   q?: string
   status?: string
   page?: number

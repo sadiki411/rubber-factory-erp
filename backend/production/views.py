@@ -24,7 +24,7 @@ from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from erp.permissions import BusinessManagementRequired, CanManageBusiness, can_manage_business
+from erp.permissions import BusinessManagementRequired, CanManageBusiness, can_manage_business, is_dispatch_reader_member
 from molds.models import MoldAsset
 from quality.models import QualityEmployee
 
@@ -595,6 +595,8 @@ class ProductionRunViewSet(viewsets.ModelViewSet):
         audits = ProductionRecordAudit.objects.filter(run=self.get_object()).select_related(
             "changed_by"
         )
+        if is_dispatch_reader_member(request.user):
+            audits = audits.exclude(after__has_key="mount_confirmation")
         return Response(ProductionRecordAuditSerializer(
             audits, many=True, context={"request": request}
         ).data)

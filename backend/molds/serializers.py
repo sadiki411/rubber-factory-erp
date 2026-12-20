@@ -123,6 +123,12 @@ class SlotSerializer(serializers.ModelSerializer):
 
 
 class MoldAssetSerializer(serializers.ModelSerializer):
+    cavity_summary = serializers.SerializerMethodField()
+
+    def get_cavity_summary(self, obj) -> dict | None:
+        from .cavities import summary
+        return summary(obj) if hasattr(obj, "open_repairs") else None
+
     asset_code = serializers.CharField(required=False, allow_blank=True, max_length=100)
     mold_model = MoldModelSerializer(read_only=True)
     mold_model_id = serializers.PrimaryKeyRelatedField(
@@ -177,6 +183,7 @@ class MoldAssetSerializer(serializers.ModelSerializer):
             "location_text",
             "can_stack",
             "default_cavities",
+            "cavity_summary",
             "note",
             "confirm_warnings",
             "is_active",
@@ -560,6 +567,7 @@ class ZoneSerializer(serializers.ModelSerializer):
 
 
 class MoldActionSerializer(serializers.Serializer):
+    repair_confirmation = serializers.CharField(required=False, max_length=256)
     slot_id = serializers.PrimaryKeyRelatedField(
         source="slot",
         queryset=RackSlot.objects.select_related("zone__level__rack"),

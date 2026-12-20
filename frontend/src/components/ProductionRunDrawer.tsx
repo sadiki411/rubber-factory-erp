@@ -8,6 +8,7 @@ import { moldApi, orderApi, productionApi, productSpecificationApi, toList } fro
 import { productionStationGroupLabel, productionStationNumber, requiresProductionUnloadTime } from '../production'
 import type { ProductSpecification, ProductionMold, ProductionRun, ProductionRunStatus, ProductionStation } from '../types'
 import { moldCode, moldLocation, moldModelOf } from '../types'
+import { useMountCheck } from '../cavities/useMountCheck'
 
 interface Props {
   open: boolean
@@ -64,6 +65,8 @@ function ProductionRunDrawerForm({ open, run, station, mountedMold, initialStatu
   const canManageBusiness = useCanManageBusiness()
   const [form] = Form.useForm()
   const selectedStatus = Form.useWatch('status', form)
+  const selectedMoldId = Form.useWatch<number>('mold_id', form)
+  const mount = useMountCheck(open && !run && selectedStatus === 'RUNNING' ? selectedMoldId : undefined)
   const selectedStationId = Form.useWatch<number>('station_id', form)
   const selectedProductSpecificationId = Form.useWatch<number>('product_specification_id', form)
   const selectedLoadedAt = Form.useWatch('loaded_at', form)
@@ -156,7 +159,7 @@ function ProductionRunDrawerForm({ open, run, station, mountedMold, initialStatu
   const mutation = useMutation({
     mutationFn: (payload: Record<string, unknown>) => run
       ? productionApi.updateRun(run.id, payload)
-      : productionApi.createRun(payload),
+      : productionApi.createRun({ ...payload, ...mount.confirmation }),
     onSuccess: async (result) => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['production'] }),
@@ -167,7 +170,7 @@ function ProductionRunDrawerForm({ open, run, station, mountedMold, initialStatu
       onSuccess?.(result)
       onClose()
     },
-    onError: (error: Error) => message.error(error.message),
+    onError: (error: Error) => { mount.retry(error); message.error(error.message) },
   })
 
   const applyProductSpecification = (specification?: ProductSpecification) => {
@@ -294,6 +297,7 @@ function ProductionRunDrawerForm({ open, run, station, mountedMold, initialStatu
   }
 
   const submit = async () => {
+    if (mount.blocked) return void message.warning('请先核对模具定点')
     const values = await form.validateFields()
     const apiValues = { ...values }
     delete apiValues.order_targets
@@ -536,6 +540,7 @@ function ProductionRunDrawerForm({ open, run, station, mountedMold, initialStatu
           />
         </Form.Item>
 
+        {mount.notice}
         <div className="production-form-section"><CalculatorOutlined /> 产量与工时计划</div>
         <Row gutter={14}>
           <Col xs={12} sm={8}><Form.Item name="order_quantity" label="本次合计生产数量" rules={[{ required: true, message: trialTask ? '请输入计划生产数量' : '请先选择订单' }]}><InputNumber min={1} precision={0} disabled={!trialTask} style={{ width: '100%' }} /></Form.Item></Col>

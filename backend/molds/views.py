@@ -19,7 +19,7 @@ from openpyxl.utils.exceptions import InvalidFileException
 from rest_framework import mixins, serializers, status, viewsets
 from rest_framework.authentication import SessionAuthentication
 from rest_framework.decorators import action
-from rest_framework.exceptions import ValidationError as DRFValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError as DRFValidationError
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
@@ -31,6 +31,7 @@ from erp.permissions import (
 )
 from erp.pagination import PublicLocationHistoryPagination
 
+from . import cavities
 from .imports import commit_batch, create_standard_template, preview_workbook
 from .models import (
     ImportBatch,
@@ -81,6 +82,11 @@ def _django_validation_payload(exc):
 def api_exception_handler(exc, context):
     """Return stable JSON for domain validation and confirmable safety warnings."""
 
+    if isinstance(exc, cavities.MountConfirmationRequired):
+        return Response({
+            "detail": "有待修定点，请核对最新孔位后再确认紧急带病上模。",
+            "mount_warning": exc.payload,
+        }, status=status.HTTP_409_CONFLICT)
     if isinstance(exc, ConfirmationRequired):
         return Response(
             {
@@ -316,7 +322,27 @@ class MoldViewSet(
             if mold_status not in MoldAsset.Status.values:
                 raise DRFValidationError({"status": "无效的模具状态。"})
             queryset = queryset.filter(status=mold_status)
+        if self.action in ("list", "retrieve") and not is_dispatch_reader_member(self.request.user):
+            queryset = cavities.with_cavity_counts(queryset)
+            if self.request.query_params.get("repair_only") == "1":
+                queryset = queryset.filter(open_repairs__gt=0)
         return queryset.order_by("asset_code")
+
+    @extend_schema(request=cavities.CavityCommand, responses=dict)
+    @action(detail=True, methods=["get", "post"], pagination_class=None, url_path="cavities")
+    def cavity_map(self, request, pk=None):
+        if is_dispatch_reader_member(request.user):
+            raise PermissionDenied("派工平板不能访问模具穴位图。")
+        mold = self.get_object()
+        if request.method == "POST":
+            command = cavities.CavityCommand(data=request.data)
+            command.is_valid(raise_exception=True)
+            return Response(cavities.apply_command(mold.pk, request.user, command.validated_data))
+        diagram = getattr(mold, "cavity_map", None)
+        if request.query_params.get("history") == "1":
+            return Response({"events": cavities.events(diagram, request.query_params.get("code"))})
+        return Response(cavities.report(diagram, mold, request.user,
+                                        mounting=request.query_params.get("mount") == "1"))
 
     @extend_schema(request=MoldDeleteSerializer, responses={204: None})
     def destroy(self, request, *args, **kwargs):

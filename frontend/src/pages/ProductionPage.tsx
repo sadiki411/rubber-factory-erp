@@ -62,6 +62,12 @@ export function ProductionPage() {
   const [pageSize, setPageSize] = useState(20)
   const [formTarget, setFormTarget] = useState<{ run?: ProductionRun; station?: ProductionStation; mold?: ProductionMold; initialStatus?: ProductionRunStatus }>()
   const [selectedRun, setSelectedRun] = useState<ProductionRun>()
+  const mountHistory = useQuery({
+    queryKey: ['production', 'mount-history', selectedRun?.id, selectedRun?.status],
+    enabled: !!(selectedRun?.mold && selectedRun.loaded_at),
+    queryFn: () => productionApi.recordAudits(selectedRun!.id),
+    select: rows => rows.filter(row => row.after?.mount_confirmation),
+  })
   const [completePutawayRun, setCompletePutawayRun] = useState<ProductionRun>()
   const [mountedStation, setMountedStation] = useState<ProductionBoardStation>()
   const [startStation, setStartStation] = useState<ProductionBoardStation>()
@@ -273,6 +279,8 @@ export function ProductionPage() {
       <ProductionLogDrawer
         open={!!selectedRun}
         run={selectedRun}
+        mountHistory={mountHistory.data}
+        mountHistoryError={mountHistory.isError}
         onClose={() => setSelectedRun(undefined)}
         onRunChange={setSelectedRun}
         onEdit={(run) => { setSelectedRun(undefined); setFormTarget({ run }) }}

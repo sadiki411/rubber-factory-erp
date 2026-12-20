@@ -7,6 +7,7 @@ import { ApiError, moldApi, productionApi, slotApi, toList } from '../api/client
 import type { MoldAsset } from '../types'
 import { moldCode } from '../types'
 import { WriteAccess } from './WriteAccess'
+import { useMountCheck } from '../cavities/useMountCheck'
 
 export type MoldAction = 'putaway' | 'move' | 'load-machine' | 'send-out'
 
@@ -32,6 +33,7 @@ export function OperationDrawer(props: Props) {
 
 function OperationDrawerForm({ mold, action = 'putaway', initialSlotId, open, onClose, onSuccess }: Props) {
   const [form] = Form.useForm()
+  const mount = useMountCheck(open && action === 'load-machine' ? mold?.id : undefined)
   const queryClient = useQueryClient()
   const { message } = App.useApp()
   const meta = action === 'load-machine' && mold?.status === 'ON_MACHINE'
@@ -57,7 +59,8 @@ function OperationDrawerForm({ mold, action = 'putaway', initialSlotId, open, on
     enabled: open && action === 'load-machine',
   })
   const mutation = useMutation({
-    mutationFn: (payload: Record<string, unknown>) => moldApi.action(mold!.id, action, payload),
+    mutationFn: (payload: Record<string, unknown>) => moldApi.action(mold!.id, action, { ...payload, ...mount.confirmation }),
+    onError: mount.retry,
     onSuccess: async (result) => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['molds'] }),
@@ -114,7 +117,7 @@ function OperationDrawerForm({ mold, action = 'putaway', initialSlotId, open, on
       footer={
         <Space className="drawer-footer-actions">
           <Button onClick={onClose}>取消</Button>
-          <Button type="primary" loading={mutation.isPending} onClick={handleSubmit}>{meta.submit}</Button>
+          <Button type="primary" disabled={mount.blocked} loading={mutation.isPending} onClick={handleSubmit}>{meta.submit}</Button>
         </Space>
       }
     >
@@ -123,6 +126,7 @@ function OperationDrawerForm({ mold, action = 'putaway', initialSlotId, open, on
         <Typography.Title level={4}>{mold ? moldCode(mold) : '-'}</Typography.Title>
         <Typography.Text>{mold?.mold_model?.code || mold?.model?.code} · {mold?.mold_model?.product_name || mold?.model?.product_name}</Typography.Text>
       </div>
+      {mount.notice}
       <Form form={form} layout="vertical" requiredMark="optional">
         {(action === 'putaway' || action === 'move') && (
           <Form.Item name="slot_id" label="目标库位" rules={[{ required: true, message: '请选择目标库位' }]}>

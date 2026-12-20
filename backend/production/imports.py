@@ -1862,6 +1862,12 @@ def commit_production_batch(batch, user):
                         raise ValueError(
                             f"模具{record['mold_code']}不存在或已停用，请重新预检。"
                         )
+                if mold and record["status"] == ProductionRun.Status.RUNNING:
+                    from molds.models import CavityPoint
+                    if CavityPoint.objects.filter(diagram__mold=mold, status=CavityPoint.Status.OPEN).exists():
+                        raise ValueError(
+                            f"模具 {mold.asset_code} 仍有待修定点。请在前端生产直接登记已上机任务，核对后可紧急带病上模。"
+                        )
                 run = ProductionRun(
                     station=station,
                     mold=mold,

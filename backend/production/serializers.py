@@ -423,6 +423,7 @@ class ProductionFinalYieldSerializer(serializers.ModelSerializer):
 
 
 class ProductionRunSerializer(serializers.ModelSerializer):
+    repair_confirmation = serializers.CharField(write_only=True, required=False, max_length=256)
     station = ProductionStationSerializer(read_only=True)
     station_id = serializers.PrimaryKeyRelatedField(
         source="station",
@@ -575,6 +576,7 @@ class ProductionRunSerializer(serializers.ModelSerializer):
             "order_overproduction_quantity",
             "order_production_completed",
             "save_cavities_as_mold_default",
+            "repair_confirmation",
             "selected_orders",
             "order_change_reason",
             "order_allocations",
@@ -1176,6 +1178,7 @@ class ProductionRunSerializer(serializers.ModelSerializer):
         return raw not in (None, "")
 
     def create(self, validated_data):
+        confirmation = validated_data.pop("repair_confirmation", None)
         save_mold_default = validated_data.pop("save_cavities_as_mold_default", False)
         selected_orders = validated_data.pop("selected_orders", None)
         validated_data.pop("order_change_reason", None)
@@ -1215,6 +1218,10 @@ class ProductionRunSerializer(serializers.ModelSerializer):
                         locked_mold.save(update_fields=["default_cavities", "updated_at"])
                 instance.full_clean()
                 instance.save()
+                if instance.mold_id and instance.status == ProductionRun.Status.RUNNING:
+                    from molds.cavities import check_mount
+                    check_mount(instance.mold, instance.created_by, confirmation,
+                                instance.mold.current_machine_id, instance)
                 self._replace_order_links(instance, selected_orders)
         except DjangoValidationError as exc:
             raise serializers.ValidationError(exc.message_dict) from exc
@@ -1225,6 +1232,7 @@ class ProductionRunSerializer(serializers.ModelSerializer):
         return instance
 
     def update(self, instance, validated_data):
+        validated_data.pop("repair_confirmation", None)
         save_mold_default = validated_data.pop("save_cavities_as_mold_default", False)
         selected_orders = validated_data.pop("selected_orders", None)
         order_change_reason = str(
@@ -1364,6 +1372,7 @@ class ProductionRunSerializer(serializers.ModelSerializer):
 
 
 class StartProductionRunSerializer(serializers.Serializer):
+    repair_confirmation = serializers.CharField(required=False, max_length=256)
     loaded_at = serializers.DateTimeField(required=False, allow_null=True)
     note = serializers.CharField(required=False, allow_blank=True, max_length=1000)
     confirm_warnings = serializers.BooleanField(required=False, default=False)
@@ -1549,6 +1558,7 @@ class PauseProductionRunSerializer(serializers.Serializer):
 
 
 class ResumeProductionRunSerializer(serializers.Serializer):
+    repair_confirmation = serializers.CharField(required=False, max_length=256)
     station_id = serializers.PrimaryKeyRelatedField(
         source="station",
         queryset=ProductionStation.objects.filter(is_active=True),

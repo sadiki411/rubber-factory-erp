@@ -5,6 +5,7 @@ from django.utils import timezone
 
 from molds.models import Machine, MoldAsset, MoldMovement, RackSlot
 from molds.services import transition_mold
+from molds.cavities import check_mount
 
 from .models import (
     PRODUCTION_STATION_LAYOUT,
@@ -485,6 +486,7 @@ def resume_production_run(
     run,
     user,
     *,
+    repair_confirmation=None,
     station=None,
     mold=None,
     cavities=None,
@@ -506,6 +508,8 @@ def resume_production_run(
             raise ValidationError("模具仍在机台时不能更换机台；请先执行暂停并下机。")
         if mold is not None and mold.pk != run.mold_id:
             raise ValidationError("模具仍在机台时不能更换模具；请先执行暂停并下机。")
+        if run.mold_id:
+            check_mount(run.mold, user, repair_confirmation, run.mold.current_machine_id, run)
         before = {"status": run.status}
         run.status = ProductionRun.Status.RUNNING
         run.paused_at = None
@@ -619,6 +623,7 @@ def resume_production_run(
             loaded_at=loaded_at,
             note=note or f"恢复订单 {run.order_no} 的生产",
             confirm_warnings=confirm_warnings,
+            repair_confirmation=repair_confirmation,
         )
     # Historical/manual ledger tasks may omit machine or mold.  They stay
     # planned in the real-time board while still accepting counter entries;
@@ -643,6 +648,7 @@ def start_production_run(
     run,
     user,
     *,
+    repair_confirmation=None,
     loaded_at=None,
     note="",
     confirm_warnings=False,
@@ -661,6 +667,8 @@ def start_production_run(
         .get(pk=run.pk)
     )
     station = run.station
+    if not station:
+        raise ValidationError("确认上机前必须选择机台。")
     machine = station.machine
     mold = run.mold
 
@@ -693,7 +701,9 @@ def start_production_run(
         mold.status == MoldAsset.Status.ON_MACHINE
         and mold.current_machine_id == machine.pk
     )
-    if not already_mounted:
+    if already_mounted:
+        check_mount(mold, user, repair_confirmation, machine.pk, run)
+    else:
         if mold.status != MoldAsset.Status.IN_STOCK:
             raise ValidationError("确认上机时模具必须在库，或已经位于该订单机台。")
         movement_note = str(note or "").strip() or f"生产订单 {run.order_no} 确认上机"
@@ -704,6 +714,8 @@ def start_production_run(
             machine=machine,
             note=movement_note,
             confirm_warnings=confirm_warnings,
+            repair_confirmation=repair_confirmation,
+            production_run=run,
         )
         run.mold = mold
 

@@ -310,6 +310,7 @@ export interface SlotLocation {
 }
 
 export interface MoldAsset {
+  cavity_summary?: { mapped: boolean; open: number; dead: number; total: number | null; effective: number | null } | null
   id: number
   asset_code: string
   code?: string

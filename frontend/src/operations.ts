@@ -1,4 +1,4 @@
-export type WorkbenchKind = 'ORDER_SHORTAGE' | 'RETURN_PENDING' | 'INVENTORY_QUALITY' | 'RECEIPT_UNLINKED' | 'CARD_PREPARATION' | 'SUPPLEMENT_PENDING'
+export type WorkbenchKind = 'ORDER_SHORTAGE' | 'RETURN_PENDING' | 'INVENTORY_QUALITY' | 'RECEIPT_UNLINKED' | 'CARD_PREPARATION' | 'SUPPLEMENT_PENDING' | 'MOLD_REPAIR'
 export interface WorkbenchTask {
   id: string
   kind: WorkbenchKind

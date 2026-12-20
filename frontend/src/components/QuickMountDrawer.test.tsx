@@ -45,6 +45,7 @@ const apiMocks = vi.hoisted(() => {
 })
 
 vi.mock('../api/client', () => ({
+  apiFetch: vi.fn(async () => ({ layout: null, points: [] })),
   ApiError: apiMocks.ApiError,
   moldApi: { list: apiMocks.list, action: apiMocks.action },
   toList: <T,>(payload: T[]) => payload,

@@ -1,0 +1,77 @@
+.cad-page {
+  --line: #d7e3ee;
+  color: #183452;
+  min-width: 0;
+}
+.cad-head, .cad-tools, .cad-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.cad-head { justify-content: space-between; margin: 8px 0 16px; gap: 12px; overflow-wrap: anywhere }
+.cad-page :is(h2,h3,h4) { margin: 0 0 8px; color: #153c63 }
+.cad-page h2 { font-size: 22px }
+.cad-page h4 { margin-top: 18px }
+.cad-red { color: #bb182b; font-weight: 700 }
+.cad-workspace { display: grid; grid-template-columns: minmax(0,1fr) minmax(304px, 340px); align-items: start; gap: 16px }
+.cad-editor { grid-template-columns: minmax(310px,340px) minmax(0,1fr) }
+.cad-panel { min-width: 0; padding: 16px; border: 1px solid var(--line); border-radius: 14px; background: #fff; overflow-wrap: anywhere }
+.cad-panel p, .cad-panel small, .cad-history article div:first-of-type { color: #50677e }
+.cad-panel fieldset { border: none; padding: 0; margin: 0; min-width: 0 }
+.cad-panel details { margin-top: 16px; border-top: 1px solid var(--line) }
+.cad-panel summary { padding: 12px 0; cursor: pointer; font-weight: 600 }
+.cad-actions { display: grid; gap: 10px }
+.cad-page .ant-btn, .cad-drawing .ant-btn, .cad-modal .ant-btn, .cad-status .ant-btn { white-space: nowrap; min-height: 44px; padding-inline: 12px }
+.cad-drawing .ant-btn-icon-only { min-width: 44px }
+.cad-page .ant-input, .cad-page .ant-select, .cad-page .ant-input-number, .cad-drawing .ant-input { min-height: 44px; font-size: 16px }
+.cad-fields .ant-input-number-input { height: 42px }
+.cad-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; margin-bottom: 10px }
+.cad-fields label { display: grid; gap: 4px; min-width: 0; font-size: 13px }
+.cad-fields .ant-select,.cad-fields .ant-input-number { width: 100%; min-width: 0 }
+.cad-full { grid-column: 1/-1 }
+.cad-switches { padding: 12px 0; column-gap: 18px }
+.cad-switches label { padding: 4px 0; cursor: pointer }
+.cad-choices { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 6px }
+.cad-choices button, .cad-issue { color: #194978; background: #f6faff; border: 1px solid #bed3e9; border-radius: 8px; min-height: 46px; font-size: 14px; padding: 0; cursor: pointer; white-space: nowrap }
+.cad-choices button[aria-pressed=true] { color: #fff; background: #105ca3; border-color: #105ca3 }
+.cad-issue { width: 100%; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 4px; padding: 10px; background: #fff6f6; border-color: #f7c9cd; color: #ae1e2f; margin: 8px 0; text-align: left; white-space: normal }
+.cad-issue small { width: 100% }
+.cad-dark.ant-btn { background: #263441; color: white }
+.cad-search.ant-input-search { flex: 1; min-width: 175px; max-width: 320px }
+.cad-drawing { min-width: 0 }
+.cad-viewport { width: 100%; min-height: 255px; max-height: 64vh; background: #fff; border-radius: 8px; border: 1px solid #aac5da; overflow: hidden; position: relative; margin-top: 10px; touch-action: none; user-select: none; overscroll-behavior: contain }
+.cad-viewport svg { width: 100%; height: 100%; position: absolute; inset: 0; cursor: grab; transform-origin: center; -webkit-tap-highlight-color: transparent }
+.cad-viewport svg:active { cursor: grabbing }
+.cad-viewport [data-code]:focus-visible { outline: 3px solid #d67700 }
+.cad-legend, .cad-totals, .cad-codes, .cad-mirror { padding: 9px 0; color: #435d75; font-size: 13px; line-height: 1.7 }
+.cad-mirror { text-align: center; margin-top: 8px; background: #fff3d7; color: #8d4300; font-weight: 700 }
+.cad-totals { font-size: 14px; border-top: 1px solid var(--line); margin-top: 8px }
+.cad-totals b { font-size: 17px; color: #104b83 }
+.cad-history { max-height: 55vh; overflow-y: auto }
+.cad-history article { padding: 10px 0; line-height: 1.6; overflow-wrap: anywhere; border-top: 1px solid #d7e3ee }
+.cad-history article div:first-of-type { font-size: 12px }
+.cad-modal .ant-modal-container, .cad-modal .ant-modal-content, .cad-modal .ant-modal-header, .cad-modal .ant-modal-body, .cad-modal .ant-modal-footer { background: #fff !important; opacity: 1; backdrop-filter: none }
+.cad-modal .ant-modal-body { max-height: 70vh; overflow-y: auto; overflow-wrap: anywhere }
+.cad-modal .cad-viewport { max-height: 42vh }
+.cad-modal .ant-modal-footer { display: flex; justify-content: flex-end; gap: 6px; flex-wrap: wrap }
+.cad-modal .ant-modal-footer .ant-btn { margin: 0 }
+.cad-confirm { max-height: 45vh; overflow-y: auto; overflow-wrap: anywhere }
+.cad-status { gap: 5px; margin: 6px 0 }
+.cad-status .ant-tag { margin: 0 }
+.cad-status .ant-btn { padding-inline: 4px; font-size: 13px }
+.cad-notice { margin: 10px 0 }
+@media (max-width: 1100px) {
+  .cad-workspace { grid-template-columns: minmax(0, 1fr) }
+}
+@media (max-width: 600px) {
+  .cad-page .cad-panel { padding: 10px }
+  .cad-tools { gap: 6px }
+  .cad-page .ant-btn,.cad-drawing .ant-btn,.cad-modal .ant-btn { padding-inline: 9px }
+  .cad-head h2 { font-size: 19px }
+  .cad-modal .ant-modal-container { padding: 16px 12px }
+  .cad-modal .ant-modal-body { max-height: 65vh }
+  .cad-search.ant-input-search { max-width: none }
+  .cad-viewport { max-height: 49vh }
+  .cad-choices button { font-size: 13px }
+}

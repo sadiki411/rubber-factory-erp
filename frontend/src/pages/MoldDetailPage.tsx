@@ -10,6 +10,7 @@ import { OperationDrawer, type MoldAction } from '../components/OperationDrawer'
 import { PageTitle } from '../components/PageTitle'
 import { StatusTag } from '../components/StatusTag'
 import { useMoldDeletion } from '../hooks/useMoldDeletion'
+import { CavityStatus } from '../cavities/CavityStatus'
 import type { MoldMovement } from '../types'
 import { moldCode, moldLocation, moldModelOf } from '../types'
 
@@ -48,6 +49,7 @@ export function MoldDetailPage({ readOnly = false }: { readOnly?: boolean }) {
       <Row gutter={[20, 20]}>
         <Col xs={24} lg={16}>
           <Card className="detail-card" title="当前状态">
+            <CavityStatus mold={mold} detail />
             <div className="current-status-block">
               <StatusTag status={mold.status} />
               <Typography.Title level={3}>{moldLocation(mold)}</Typography.Title>

@@ -32,6 +32,7 @@ const MoldRackLocationPage = lazy(() => import('./pages/MoldRackLocationPage').t
 const PublicInventoryLocationPage = lazy(() => import('./pages/PublicInventoryLocationPage').then((module) => ({ default: module.PublicInventoryLocationPage })))
 
 const sessionKey = ['session'] as const
+const CavityPage = lazy(() => import('./cavities/CavityPage'))
 
 function sessionScope(session?: SessionResponse) {
   const user = session?.authenticated ? session.user : undefined
@@ -165,8 +166,9 @@ export function App() {
           <Route path="quality" element={<QualityPage />} />
           {manageBusiness && <Route path="dispatch" element={<DispatchPage manager readOnly={false} />} />}
           <Route path="analytics" element={manageBusiness ? <AnalyticsPage /> : <BusinessForbidden />} />
-          <Route path="molds" element={<MoldsPage readOnly={dispatchAndBrowse} />} />
-          <Route path="molds/:id" element={<MoldDetailPage readOnly={dispatchAndBrowse} />} />
+          <Route path="molds" element={<MoldsPage readOnly={!!sessionQuery.data.user?.read_only} hideCavities={dispatchAndBrowse} />} />
+          <Route path="molds/:id" element={<MoldDetailPage readOnly={!!sessionQuery.data.user?.read_only} />} />
+          {!dispatchAndBrowse && <Route path="molds/:id/cavities" element={<CavityPage />} />}
           <Route path="racks" element={<RacksPage readOnly={dispatchAndBrowse} />} />
           <Route path="inventory" element={<InventoryPage />} />
           <Route path="inventory/locations/:locationCode" element={<InventoryLocationPage />} />

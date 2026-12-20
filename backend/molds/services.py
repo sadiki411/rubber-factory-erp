@@ -555,7 +555,8 @@ def validate_target_machine_assignment(machine, mold=None):
 
 
 @transaction.atomic
-def transition_mold(mold, action, operator, *, slot=None, machine=None, processor=None, note="", confirm_warnings=False):
+def transition_mold(mold, action, operator, *, slot=None, machine=None, processor=None, note="",
+                    confirm_warnings=False, repair_confirmation=None, production_run=None):
     mold = MoldAsset.objects.select_for_update().select_related(
         "current_slot__zone__level__rack", "current_machine", "current_processor"
     ).get(pk=mold.pk)
@@ -629,6 +630,10 @@ def transition_mold(mold, action, operator, *, slot=None, machine=None, processo
 
     if warnings and not confirm_warnings:
         raise ConfirmationRequired(warnings)
+
+    if action == MoldMovement.Action.LOAD_MACHINE:
+        from .cavities import check_mount
+        check_mount(mold, operator, repair_confirmation, machine.pk, production_run)
 
     mold.status = to_status
     mold.current_slot = to_slot

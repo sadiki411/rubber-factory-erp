@@ -6,6 +6,7 @@ import { useEffect, useMemo } from 'react'
 import { ApiError, moldApi, productionApi, slotApi, toList } from '../api/client'
 import type { MoldAsset, ProductionRun } from '../types'
 import { moldModelOf } from '../types'
+import { useMountCheck } from '../cavities/useMountCheck'
 
 interface Props {
   open: boolean
@@ -33,6 +34,8 @@ function ProductionPauseResumeDrawerForm({ open, run, onClose, onSuccess }: Prop
   const unloaded = run?.status === 'PAUSED_UNLOADED'
   const pauseMode = Form.useWatch<PauseMode>('mode', form) || 'ON_MACHINE'
   const moldId = Form.useWatch<number>('mold_id', form)
+  const stationId = Form.useWatch<number>('station_id', form)
+  const mount = useMountCheck(!open || pausing ? undefined : unloaded ? (stationId ? moldId : undefined) : run?.mold?.id)
   const cavities = Number(Form.useWatch<number>('cavities', form) || run?.cavities || 0)
 
   const slotsQuery = useQuery({
@@ -97,6 +100,7 @@ function ProductionPauseResumeDrawerForm({ open, run, onClose, onSuccess }: Prop
         })
       }
       return productionApi.resumeRun(run.id, {
+        ...mount.confirmation,
         station_id: unloaded ? values.station_id || null : undefined,
         mold_id: unloaded ? values.mold_id || null : undefined,
         cavities: unloaded ? values.cavities || undefined : undefined,
@@ -119,10 +123,11 @@ function ProductionPauseResumeDrawerForm({ open, run, onClose, onSuccess }: Prop
       }
       onClose()
     },
-    onError: (error: Error) => message.error(error.message),
+    onError: (error: Error) => { mount.retry(error); message.error(error.message) },
   })
 
   const submit = async (confirmWarnings = false) => {
+    if (mount.blocked) return void message.warning('请先核对模具定点')
     try {
       const values = await form.validateFields()
       await mutation.mutateAsync({ values, confirmWarnings })
@@ -160,6 +165,7 @@ function ProductionPauseResumeDrawerForm({ open, run, onClose, onSuccess }: Prop
         <Typography.Title level={4}>{run?.order_no}{run?.order_item_no ? ` / ${run.order_item_no}` : ''}</Typography.Title>
         <Typography.Text>{run?.specification} · {run?.material || '材质未记录'}</Typography.Text>
       </div>
+      {mount.notice}
       <Form form={form} layout="vertical" requiredMark="optional">
         {pausing ? <>
           <Alert type="info" showIcon title="暂停不会清除已经登记的模数" description="以后恢复时会保留原生产段，并按这个订单剩余件数建立新的生产段。" />
@@ -173,7 +179,7 @@ function ProductionPauseResumeDrawerForm({ open, run, onClose, onSuccess }: Prop
             <Select showSearch optionFilterProp="label" loading={slotsQuery.isLoading} placeholder="搜索库位编码" options={(slotsQuery.data || []).map((slot) => ({ value: slot.id, label: slot.display_code }))} />
           </Form.Item>}
         </> : run?.status === 'PAUSED_ON_MACHINE' ? (
-          <Alert type="success" showIcon title="模具仍在原机台，可直接继续" description="恢复后沿用原机台、原模具和当前生产段，历史交接读数不会改变。" />
+          <Alert type="info" showIcon title="模具仍在原机台" description="恢复后沿用原机台、原模具和当前生产段，历史交接读数不会改变。" />
         ) : <>
           <Alert type="info" showIcon title="原生产段保留，新建接续生产段" description="系统按同一唯一订单已完成的件数计算剩余量；换用不同孔数的模具时，会重新建议本段目标模数。机台和模具暂不确定时可以留空，稍后补录。" />
           <Row gutter={12}>

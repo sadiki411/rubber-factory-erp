@@ -2,6 +2,7 @@ import { ExperimentOutlined } from '@ant-design/icons'
 import { Alert, App, Button, Drawer, Form, Input, Select, Space, Typography } from 'antd'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect } from 'react'
+import { useMountCheck } from '../cavities/useMountCheck'
 import { ApiError, moldApi, toList } from '../api/client'
 import { productionStationGroupLabel, productionStationNumber } from '../production'
 import type { MoldAsset, ProductionBoardStation } from '../types'
@@ -22,6 +23,8 @@ export function QuickMountDrawer(props: Props) {
 
 function QuickMountDrawerForm({ open, station, continueToProduction = false, onClose, onAfterOpenChange, onSuccess }: Props) {
   const [form] = Form.useForm()
+  const moldId = Form.useWatch<number>('mold_id', form)
+  const mount = useMountCheck(open ? moldId : undefined)
   const queryClient = useQueryClient()
   const { message, modal } = App.useApp()
   const activeStation = station
@@ -38,11 +41,13 @@ function QuickMountDrawerForm({ open, station, continueToProduction = false, onC
   const mutation = useMutation({
     mutationFn: ({ moldId, note, confirmWarnings }: { moldId: number; note: string; confirmWarnings: boolean }) => (
       moldApi.action(moldId, 'load-machine', {
+        ...mount.confirmation,
         machine_id: activeStation!.machine!.id,
         note,
         confirm_warnings: confirmWarnings,
       })
     ),
+    onError: mount.retry,
     onSuccess: async (result) => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['production'] }),
@@ -109,7 +114,7 @@ function QuickMountDrawerForm({ open, station, continueToProduction = false, onC
       footer={
         <Space className="drawer-footer-actions">
           <Button onClick={onClose}>取消</Button>
-          <Button type="primary" loading={mutation.isPending} disabled={!activeStation?.machine} onClick={() => submit(false)}>
+          <Button type="primary" loading={mutation.isPending} disabled={!activeStation?.machine || mount.blocked} onClick={() => submit(false)}>
             {continueToProduction ? '确认上机并继续' : '确认快速上机'}
           </Button>
         </Space>
@@ -141,6 +146,7 @@ function QuickMountDrawerForm({ open, station, continueToProduction = false, onC
             })}
           />
         </Form.Item>
+        {mount.notice}
         <Form.Item name="note" label="操作备注">
           <Input.TextArea rows={3} maxLength={300} showCount placeholder={continueToProduction ? '例如：正式生产，订单随后登记' : '例如：试模、换胶料验证'} />
         </Form.Item>

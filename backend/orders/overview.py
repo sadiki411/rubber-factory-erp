@@ -30,7 +30,7 @@ SECTIONS = (
     "production", "receipts", "cards", "shipments", "piece_shipments",
     "returns", "piece_returns", "inventory",
 )
-KINDS = ("ORDER_SHORTAGE", "RETURN_PENDING", "INVENTORY_QUALITY", "RECEIPT_UNLINKED", "CARD_PREPARATION", "SUPPLEMENT_PENDING")
+KINDS = ("ORDER_SHORTAGE", "RETURN_PENDING", "INVENTORY_QUALITY", "RECEIPT_UNLINKED", "CARD_PREPARATION", "SUPPLEMENT_PENDING", "MOLD_REPAIR")
 
 
 class ReadQuery(serializers.Serializer):
@@ -59,8 +59,21 @@ def identity(order):
             "due_date": order.due_date, "order_quantity": order.order_quantity}
 
 
-def build_workbench(*, q="", kind="", due_scope="", page=1, page_size=20, **_):
+def build_workbench(*, q="", kind="", due_scope="", page=1, page_size=20, include_molds=True, **_):
     tasks = []
+    if include_molds:
+        from molds.cavities import with_cavity_counts
+        from molds.models import MoldAsset
+        molds = MoldAsset.objects.filter(is_active=True).select_related("mold_model")
+        for mold in with_cavity_counts(molds).filter(open_repairs__gt=0):
+            tasks.append({
+                "id": f"mold:{mold.pk}", "kind": "MOLD_REPAIR", "title": "模具待修",
+                "document_no": mold.asset_code, "specification": mold.mold_model.code,
+                "material": mold.mold_model.product_name, "quantity": mold.open_repairs, "unit": "孔",
+                "due_date": None, "order_id": None, "owner": None,
+                "reason": "待修定点全部处理后自动移出", "source": "实物模具穴位图",
+                "url": f"/molds/{mold.pk}/cavities",
+            })
     if settings.QUALITY_SUPPLEMENTS_ENABLED:
         from quality.supplements import issue_data
         issues = ShipmentSupplementIssue.objects.select_related("product").all()
@@ -161,7 +174,9 @@ def build_workbench(*, q="", kind="", due_scope="", page=1, page_size=20, **_):
     selected.sort(key=lambda row: (row["due_date"] is None, row["due_date"] or date.max, row["kind"], row["id"]))
     return {
         **page_rows(selected, page, page_size),
-        "summary": {key: counts[key] for key in KINDS if key != "SUPPLEMENT_PENDING" or settings.QUALITY_SUPPLEMENTS_ENABLED},
+        "summary": {key: counts[key] for key in KINDS
+                    if (key != "SUPPLEMENT_PENDING" or settings.QUALITY_SUPPLEMENTS_ENABLED)
+                    and (key != "MOLD_REPAIR" or include_molds)},
         "summary_scope": "全部匹配搜索及交期范围的事项条数（不受当前类别和分页影响）",
         "generated_at": timezone.now(),
         "limitations": [

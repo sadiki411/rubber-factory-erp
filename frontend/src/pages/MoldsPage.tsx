@@ -11,6 +11,7 @@ import { OperationDrawer, type MoldAction } from '../components/OperationDrawer'
 import { PageTitle } from '../components/PageTitle'
 import { StatusTag } from '../components/StatusTag'
 import { useMoldDeletion } from '../hooks/useMoldDeletion'
+import { CavityStatus } from '../cavities/CavityStatus'
 import type { MoldAsset, MoldStatus } from '../types'
 import { moldCode, moldLocation, moldModelOf } from '../types'
 
@@ -25,7 +26,8 @@ function actionItems(mold: MoldAsset) {
   return items
 }
 
-export function MoldsPage({ readOnly = false }: { readOnly?: boolean }) {
+export function MoldsPage({ readOnly = false, hideCavities = false }: { readOnly?: boolean; hideCavities?: boolean }) {
+  const [repairOnly, setRepairOnly] = useState(false)
   const navigate = useNavigate()
   const screens = Grid.useBreakpoint()
   const mobile = !screens.md
@@ -41,8 +43,8 @@ export function MoldsPage({ readOnly = false }: { readOnly?: boolean }) {
     return () => window.clearTimeout(timer)
   }, [query])
   const moldsQuery = useQuery({
-    queryKey: ['molds', { query: debouncedQuery, status }],
-    queryFn: async () => toList(await moldApi.list({ q: debouncedQuery, status, page_size: 500 })),
+    queryKey: ['molds', { query: debouncedQuery, status, repairOnly }],
+    queryFn: async () => toList(await moldApi.list({ q: debouncedQuery, status, page_size: 1000, repair_only: repairOnly ? 1 : undefined })),
   })
 
   const onMenu = (mold: MoldAsset, key: string) => {
@@ -59,6 +61,7 @@ export function MoldsPage({ readOnly = false }: { readOnly?: boolean }) {
       render: (_, record) => <Button type="link" className="table-primary-link" onClick={() => navigate(`/molds/${record.id}`)}>{moldCode(record)}</Button>,
     },
     { title: '型号', key: 'model', width: 150, render: (_, record) => moldModelOf(record)?.code || '-' },
+    { title: '穴位与修模', key: 'cavities', width: 246, hidden: hideCavities, render: (_, record) => <CavityStatus mold={record}/> },
     { title: '产品名称', key: 'product', width: 180, render: (_, record) => moldModelOf(record)?.product_name || moldModelOf(record)?.name || '-' },
     { title: '状态', dataIndex: 'status', key: 'status', width: 120, render: (value: MoldStatus) => <StatusTag status={value} /> },
     { title: '当前位置 / 去向', key: 'location', width: 220, render: (_, record) => <strong>{moldLocation(record)}</strong> },
@@ -77,6 +80,8 @@ export function MoldsPage({ readOnly = false }: { readOnly?: boolean }) {
         extra={!readOnly && <Button type="primary" icon={<PlusOutlined />} onClick={() => { setEditing(undefined); setFormOpen(true) }}>新增模具</Button>}
       />
       <Card className="filter-card">
+        {!hideCavities && <Button danger={repairOnly} type={repairOnly ? 'primary' : 'default'} aria-pressed={repairOnly}
+          style={{ marginBottom: 10, height: 44 }} onClick={() => setRepairOnly(!repairOnly)}>仅看待修模具</Button>}
         <div className="filter-row">
           <Input
             allowClear
@@ -109,6 +114,7 @@ export function MoldsPage({ readOnly = false }: { readOnly?: boolean }) {
               <Card className="mobile-record-card" onClick={() => navigate(`/molds/${mold.id}`)}>
                 <div className="record-card-heading"><Typography.Title level={4}>{moldCode(mold)}</Typography.Title><StatusTag status={mold.status} /></div>
                 <Typography.Text>{moldModelOf(mold)?.code} · {moldModelOf(mold)?.product_name}</Typography.Text>
+                {!hideCavities && <CavityStatus mold={mold}/>}
                 <div className="record-location"><span>当前位置 / 去向</span><strong>{moldLocation(mold)}</strong></div>
                 {!readOnly && <Dropdown trigger={['click']} menu={{ items: actionItems(mold), onClick: ({ key, domEvent }) => { domEvent.stopPropagation(); onMenu(mold, key) } }}>
                   <Button block onClick={(event) => event.stopPropagation()}>模具操作 <MoreOutlined /></Button>

@@ -6,12 +6,14 @@ import dayjs from 'dayjs'
 import { useEffect, useState } from 'react'
 import { ApiError, productionApi } from '../api/client'
 import { canCreateProductionDailyLog, canSettleProductionRun, defaultProductionLogDate, formatProductionDate, isProductionLogDateAllowed, productionStationGroupLabel, productionStationNumber } from '../production'
-import type { ProductionDailyLog, ProductionRun } from '../types'
+import type { ProductionDailyLog, ProductionRecordAudit, ProductionRun } from '../types'
+import type { Point } from '../cavities/layout'
 import { ProductionPauseResumeDrawer } from './ProductionPauseResumeDrawer'
 import { ProductionFinalYieldDrawer } from './ProductionFinalYieldDrawer'
 import { ProductionSettlement } from './ProductionSettlement'
 import { ProductionRunParameters } from './ProductionRunParameters'
 import { useCanManageBusiness, useReadOnly } from '../access'
+import { useMountCheck } from '../cavities/useMountCheck'
 
 const STATUS_META = {
   PLANNED: { text: '待上机', color: 'blue' },
@@ -28,6 +30,8 @@ function numberText(value: number | string | null | undefined, digits = 2) {
 }
 
 interface Props {
+  mountHistory?: ProductionRecordAudit[]
+  mountHistoryError?: boolean
   open: boolean
   run?: ProductionRun
   onClose: () => void
@@ -36,8 +40,9 @@ interface Props {
   onRequestCompleteAndPutaway?: (run: ProductionRun) => void
 }
 
-export function ProductionLogDrawer({ open, run, onClose, onRunChange, onEdit, onRequestCompleteAndPutaway }: Props) {
+export function ProductionLogDrawer({ open, run, onClose, onRunChange, onEdit, onRequestCompleteAndPutaway, mountHistory, mountHistoryError }: Props) {
   const readOnly = useReadOnly()
+  const mount = useMountCheck(open && !readOnly && run?.status === 'PLANNED' ? run.mold?.id : undefined)
   const canManageBusiness = useCanManageBusiness()
   const [form] = Form.useForm()
   const { message, modal } = App.useApp()
@@ -126,8 +131,10 @@ export function ProductionLogDrawer({ open, run, onClose, onRunChange, onEdit, o
     onError: (error: Error) => message.error(error.message),
   })
   const startMutation = useMutation({
+    onError: mount.retry,
     mutationFn: ({ loadedAt, confirmWarnings }: { loadedAt: string; confirmWarnings: boolean }) => productionApi.startRun(run!.id, {
       loaded_at: loadedAt,
+      ...mount.confirmation,
       confirm_warnings: confirmWarnings,
     }),
     onSuccess: async (result) => {
@@ -235,7 +242,7 @@ export function ProductionLogDrawer({ open, run, onClose, onRunChange, onEdit, o
               cancelText="取消"
               onConfirm={() => startProduction()}
             >
-              <Button type="primary" icon={<ToolOutlined />} loading={startMutation.isPending}>确认上机</Button>
+              <Button type="primary" disabled={mount.blocked} icon={<ToolOutlined />} loading={startMutation.isPending}>确认上机</Button>
             </Popconfirm>
           ) : (
             <>
@@ -267,6 +274,14 @@ export function ProductionLogDrawer({ open, run, onClose, onRunChange, onEdit, o
     >
       {run && (
         <>
+          {mount.notice}
+          {mountHistoryError && <Alert type="warning" title="上模确认履历读取失败" />}
+          {mountHistory?.map(row => {
+            const snapshot = row.after?.mount_confirmation as { asset_code: string; points: Point[] }
+            return <Alert key={row.id} type="warning" showIcon
+              title={`紧急带病上模 · ${snapshot.asset_code} · ${row.changed_by_name} · ${formatProductionDate(row.changed_at)}`}
+              description={snapshot.points.map(p => `${p.number}号 ${p.code} ${p.face} ${p.defect} ${p.note}`).join('、')} />
+          })}
           <div className="production-run-summary">
             <div className="run-summary-head">
               <div><Typography.Text type="secondary">规格 / 材质</Typography.Text><Typography.Title level={4}>{run.specification} · {run.material}</Typography.Title></div>
