@@ -25,6 +25,11 @@ const screens = {
 }
 const titles = { route: '选下一步', temporary: '选返工产品', start: '确认安排', resume: '确认加班', edit: '更正记录', void: '撤回这条记录？', restore: '恢复这条记录？', logout: '退出登录？' }
 
+// A pause or finish can fail several screens below the inline alert.
+function revealRetry(node: HTMLDivElement | null) {
+  node?.scrollIntoView?.({ block: 'nearest' })
+}
+
 function FullScreen() {
   const [full, setFull] = useState(!!document.fullscreenElement)
   const [failed, setFailed] = useState(false)
@@ -70,7 +75,7 @@ export default function DispatchPage({ manager, readOnly, onLogout, onBrowse }: 
   const board = query.data
   const refresh = () => void client.invalidateQueries({ queryKey: ['dispatch'] })
   const browse = onBrowse && <button onClick={onBrowse} disabled={busy || !!uncertain}><SearchOutlined />查资料</button>
-  const retryAlert = uncertain && <div role="alert" className="dp-alert">
+  const retryAlert = uncertain && <div role="alert" className="dp-alert" ref={revealRetry}>
     <div>网络中断，结果还没确认。请核对刚才的操作，不要重复派工。
       {retryError && <div>{retryError}</div>}
     </div>

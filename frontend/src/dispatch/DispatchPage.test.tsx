@@ -153,6 +153,25 @@ async function interruptStart() {
   await screen.findByText('无法连接服务器，请检查网络')
 }
 
+it('主屏暂停丢失响应时把包含两个出口的告警滚到视野内', async () => {
+  board.logs = [timer]
+  await renderBoard()
+  click(/甲工/)
+  const original = HTMLElement.prototype.scrollIntoView
+  const scroll = vi.fn()
+  HTMLElement.prototype.scrollIntoView = scroll
+  try {
+    api.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    click(/暂停/)
+    const alert = await screen.findByRole('alert')
+    expect(scroll.mock.contexts).toContain(alert)
+    expect(within(alert).getByRole('button', { name: exitRetry })).toBeEnabled()
+    expect(within(alert).getByRole('button', { name: '用原请求重试' })).toBeEnabled()
+  } finally {
+    HTMLElement.prototype.scrollIntoView = original
+  }
+})
+
 it('重试逐次给出进度和超时、网关错误，两个出口互斥且只发送原请求', async () => {
   await interruptStart()
   const fail = (count: number, error: Error) => {
