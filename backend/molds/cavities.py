@@ -1,5 +1,6 @@
 """Revision-checked cavity drawings, point history and mount acknowledgements."""
 import math
+import re
 
 from django.core import signing
 from django.db import transaction
@@ -14,7 +15,7 @@ from .models import CavityMap, CavityPoint, MoldAsset
 Status = CavityPoint.Status
 FACES = ("下模", "上模", "都有", "待查")
 DEFECTS = ("毛边厚", "崩口", "缺胶", "拉伤", "脏污积垢", "尺寸偏", "包风排气", "其他")
-POINT_FIELDS = ("code", "status", "face", "defect", "note", "method", "repairs")
+POINT_FIELDS = ("code", "status", "face", "defect", "note", "method", "repairs", "spots")
 
 
 def row_counts(layout):
@@ -32,6 +33,7 @@ def coordinates(layout):
 
 
 class LayoutSerializer(serializers.Serializer):
+    row_order = serializers.ChoiceField(choices=("bottom-up", "top-down"), default="bottom-up")
     kind = serializers.ChoiceField(choices=("grid", "offset", "double", "double-offset"))
     rows = serializers.IntegerField(min_value=1, max_value=100)
     columns = serializers.IntegerField(min_value=1, max_value=100)
@@ -41,7 +43,7 @@ class LayoutSerializer(serializers.Serializer):
     shape = serializers.ChoiceField(choices=("circle", "ring", "square"))
     width = serializers.FloatField(min_value=0.1, max_value=10000, allow_null=True, default=None)
     height = serializers.FloatField(min_value=0.1, max_value=10000, allow_null=True, default=None)
-    hinge = serializers.ChoiceField(choices=("", "左", "右", "前", "后"), default="")
+    hinge = serializers.ChoiceField(choices=("", "左", "右", "前", "后"), default="后")
     stamp = serializers.ChoiceField(choices=("", "左前", "右前", "左后", "右后"), default="")
 
     def validate(self, attrs):
@@ -61,18 +63,51 @@ class LayoutSerializer(serializers.Serializer):
         return attrs
 
 
+class SpotSerializer(serializers.Serializer):
+    id = serializers.CharField(max_length=16)
+    x = serializers.FloatField(min_value=-1.2, max_value=1.2)
+    y = serializers.FloatField(min_value=-1.2, max_value=1.2)
+    zone = serializers.ChoiceField(choices=("内圈", "中径", "外圈", "内侧", "中心", "外侧"), required=False)
+    note = serializers.CharField(max_length=60, allow_blank=True, default="")
+
+    def to_internal_value(self, data):
+        if isinstance(data, dict) and not isinstance(data.get("id"), str):
+            raise ValidationError("定点编号应为字符串。")
+        return super().to_internal_value(data)
+
+    def validate(self, attrs):
+        radius = math.hypot(attrs["x"], attrs["y"])
+        if not math.isfinite(radius):
+            raise ValidationError("孔内位置坐标必须为有限数值。")
+        attrs.setdefault("zone", "内圈" if radius < 0.66 else "中径" if radius <= 0.88 else "外圈")
+        return attrs
+
+
 class CavityCommand(serializers.Serializer):
     revision = serializers.IntegerField(min_value=0)
     action = serializers.ChoiceField(choices=("LAYOUT", "OPEN_REPAIR", "DEAD_CAVITY", "EDIT", "FINISH",
                                              "REOPEN", "DELETE", "RELEASE", "UNDO"))
     layout = LayoutSerializer(required=False)
+    remap_rows = serializers.BooleanField(required=False)
+    spots = SpotSerializer(many=True, max_length=20, required=False)
     sync_default = serializers.BooleanField(default=False)
     expected_default = serializers.IntegerField(required=False, allow_null=True)
     codes = serializers.ListField(child=serializers.CharField(max_length=16), max_length=4096, default=list)
     face = serializers.ChoiceField(choices=FACES, required=False)
     defect = serializers.ChoiceField(choices=DEFECTS, required=False)
-    note = serializers.CharField(max_length=300, allow_blank=True, default="")
-    method = serializers.CharField(max_length=300, allow_blank=True, default="")
+    note = serializers.CharField(max_length=300, allow_blank=True, required=False)
+    method = serializers.CharField(max_length=300, allow_blank=True, required=False)
+
+    def validate_spots(self, value):
+        if len({spot["id"] for spot in value}) != len(value):
+            raise ValidationError("孔内定点编号不能重复。")
+        return value
+
+    def validate_layout(self, value):
+        # Clients predating row_order must be able to edit an old diagram safely.
+        if "row_order" not in self.initial_data["layout"]:
+            value.pop("row_order", None)
+        return value
 
 
 def with_cavity_counts(queryset):
@@ -103,7 +138,8 @@ def report(diagram, mold, user, *, mounting=False):
     points = list(diagram.points.values(*POINT_FIELDS)) if diagram else []
     payload = {
         "mold_id": mold.pk, "asset_code": mold.asset_code, "default_cavities": mold.default_cavities,
-        "layout": diagram.layout if diagram else None, "revision": diagram.revision if diagram else 0,
+        "layout": {"row_order": "top-down", **diagram.layout} if diagram else None,
+        "revision": diagram.revision if diagram else 0,
         "points": points, "writable": not is_read_only_user(user) and mold.is_active,
         "admin": user.is_superuser and not is_read_only_user(user),
     }
@@ -114,16 +150,33 @@ def report(diagram, mold, user, *, mounting=False):
     return payload
 
 
+def mapped_code(code, rows):
+    row, _, column = code[1:].partition("-C")
+    return f"R{rows[row]}-C{column}"
+
+
+def point_events(diagram, code, *, include_mounts=True):
+    # Walk the immutable timeline backwards. A reversal is its own inverse.
+    rows = diagram.events.select_related("actor").order_by("-id")
+    for event in rows.iterator():
+        if not code:
+            yield event
+        elif event.action == "LAYOUT":
+            mapping = event.after.get("remapped_rows")
+            if mapping and code[1:].partition("-C")[0] in mapping:
+                code = mapped_code(code, mapping)
+        elif event.action == "MOUNT":
+            if include_mounts and any(p["code"] == code for p in event.after["points"]):
+                yield event
+        elif event.code == code:
+            yield event
+
+
 def events(diagram, code):
-    if not diagram:
+    if not diagram or (code and not re.fullmatch(r"R[1-9][0-9]*-C[1-9][0-9]*", code)):
         return []
-    rows = diagram.events.select_related("actor")
-    if code:
-        rows = rows.filter(Q(code=code) | Q(action="MOUNT"))
     result = []
-    for event in rows:
-        if code and event.action == "MOUNT" and not any(p["code"] == code for p in event.after["points"]):
-            continue
+    for event in point_events(diagram, code):
         result.append({
             "id": event.pk, "code": event.code, "action": event.action,
             "actor": event.actor.get_full_name() or event.actor.get_username(),
@@ -132,10 +185,58 @@ def events(diagram, code):
     return result
 
 
-def save_layout(diagram, mold, user, data):
+def reverse_rows(diagram, layout):
+    old_count = len(list(row_counts(diagram.layout)))
+    count = len(list(row_counts(layout)))
+    if count != old_count:
+        raise ValidationError("保留物理位置时不能同时改变总排数，请分开调整。")
+    mapping = {str(r): count + 1 - r for r in range(1, count + 1)}
+    # The submitted exceptions are in the ORIGINAL numbering, just like the points.
+    checked = LayoutSerializer(data={
+        **layout,
+        "hidden": [mapped_code(code, mapping) for code in layout["hidden"]],
+        "overrides": {str(mapping[r]): n for r, n in layout["overrides"].items()},
+    })
+    checked.is_valid(raise_exception=True)
+    result = checked.validated_data
+    # Reversing an even number of staggered rows also reverses the half-pitch shift.
+    if result["kind"].endswith("offset") and (diagram.layout.get("offset_first", False) != (count % 2 == 0)):
+        result["offset_first"] = True
+    valid = set(coordinates(result))
+    points = list(diagram.points.select_for_update())
+    targets = []
+    for point in points:
+        row = point.code[1:].partition("-C")[0]
+        if row not in mapping or mapped_code(point.code, mapping) not in valid:
+            raise ValidationError(f"{point.code} 换排后越界或落在空位，请核对奇偶排孔数。")
+        targets.append(mapped_code(point.code, mapping))
+    if list(row_counts(result))[::-1] != list(row_counts(diagram.layout)) or layout["kind"] != diagram.layout["kind"]:
+        raise ValidationError("保留物理位置时各排孔数和排布必须相符，请先单独换排并核对奇偶排。")
+    # Two phases also cover occupied symmetric pairs under the unique constraint.
+    for index, point in enumerate(points):
+        point.code = f"~{index}"
+    CavityPoint.objects.bulk_update(points, ["code"])
+    for point, code in zip(points, targets):
+        point.code = code
+    CavityPoint.objects.bulk_update(points, ["code"])
+    return result, mapping
+
+
+@transaction.atomic
+def save_layout(diagram, mold, user, data, remap_rows=False):
     layout = data.get("layout")
     if not layout:
         raise ValidationError("缺少穴位布局。")
+    original_order = diagram.layout.get("row_order", "top-down") if diagram else "bottom-up"
+    layout = {"row_order": original_order, **layout}
+    if diagram and diagram.layout.get("offset_first") and layout["kind"].endswith("offset"):
+        layout["offset_first"] = True
+    mapping = None
+    if diagram and layout["row_order"] != original_order:
+        if remap_rows:
+            layout, mapping = reverse_rows(diagram, layout)
+        elif "remap_rows" not in data and diagram.points.exists():
+            raise ValidationError("变更行号方向时请明确是否保持原定点物理位置。")
     valid = set(coordinates(layout))
     if diagram:
         protected = diagram.points.filter(Q(status__in=[Status.OPEN, Status.DEAD]) | Q(repairs__gt=0))
@@ -152,8 +253,10 @@ def save_layout(diagram, mold, user, data):
     diagram.layout = layout
     diagram.revision += 1
     diagram.save()
-    diagram.events.create(action="LAYOUT", actor=user, before=before,
-                          after={"layout": layout, "default": mold.default_cavities})
+    after = {"layout": layout, "default": mold.default_cavities}
+    if mapping:
+        after["remapped_rows"] = mapping
+    diagram.events.create(action="LAYOUT", actor=user, before=before, after=after)
     return diagram
 
 
@@ -167,20 +270,23 @@ def change_point(diagram, point, data, user, number):
             raise ValidationError("请选择模面和缺陷。")
         point.status = Status.OPEN
         point.face, point.defect = data["face"], data["defect"]
-        point.note, point.method = data["note"], ""
+        point.note, point.method = data.get("note", ""), ""
+        point.spots = data.get("spots", [])
     elif action == "DEAD_CAVITY" and status != Status.DEAD:
         if status != Status.OPEN:
-            point.face, point.defect = data.get("face", "待查"), data.get("defect", "其他")
-        point.note, point.method = data["note"] or (point.note if status == Status.OPEN else ""), ""
+            point.face, point.defect = data.get("face", "下模"), data.get("defect", "其他")
+        point.spots = data.get("spots", point.spots if status == Status.OPEN else [])
+        point.note, point.method = data.get("note") or (point.note if status == Status.OPEN else ""), ""
         point.status = Status.DEAD
     elif action == "EDIT" and status in (Status.OPEN, Status.DEAD, Status.FIXED):
         point.face = data.get("face", point.face)
         point.defect = data.get("defect", point.defect)
-        point.note = data["note"]
+        point.note = data.get("note", point.note)
+        point.spots = data.get("spots", point.spots)
         if status == Status.FIXED:
-            point.method = data["method"]
+            point.method = data.get("method", point.method)
     elif action == "FINISH" and status == Status.OPEN:
-        point.status, point.method = Status.FIXED, data["method"]
+        point.status, point.method = Status.FIXED, data.get("method", "")
         point.repairs += 1
     elif action == "REOPEN" and status == Status.FIXED:
         point.status, point.method = Status.OPEN, ""
@@ -191,15 +297,18 @@ def change_point(diagram, point, data, user, number):
             point.repairs -= 1
         point.status = Status.CLEAR
         point.face = point.defect = point.method = ""
-        point.note = data["note"]
+        point.note = data.get("note", "")
+        point.spots = []
     elif action == "UNDO" and point.pk:
-        last = diagram.events.filter(code=point.code).first()
+        last = next(point_events(diagram, point.code, include_mounts=False), None)
         if not last or last.action == "UNDO":
             raise ValidationError("该孔没有可撤回的操作。")
         if last.before["status"] == Status.DEAD and not user.is_superuser:
             raise PermissionDenied("仅管理员可撤回死定点解除。")
+        previous = {"spots": [], **last.before}
         for field in POINT_FIELDS:
-            setattr(point, field, last.before[field])
+            if field != "code":
+                setattr(point, field, previous[field])
     else:
         raise ValidationError(f"{point.code} 当前状态不能执行此操作，请重新核对。")
     point.save()
@@ -214,7 +323,7 @@ def apply_command(mold_id, user, data):
     if data["revision"] != (diagram.revision if diagram else 0):
         raise ValidationError("图面已由其他操作更新，请刷新后重新核对。")
     if data["action"] == "LAYOUT":
-        diagram = save_layout(diagram, mold, user, data)
+        diagram = save_layout(diagram, mold, user, data, remap_rows=data.get("remap_rows", False))
     else:
         if not diagram:
             raise ValidationError("请先建立穴位图。")

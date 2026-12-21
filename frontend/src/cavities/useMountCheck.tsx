@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Alert, Button, Modal } from 'antd'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { CavityDrawing } from './CavityDrawing'
-import { activePoints, cavityApi, type Diagram } from './layout'
+import { activePoints, cavityApi, spotSummary, viewTransform, type Diagram, type Perspective } from './layout'
 
 export function useMountCheck(id?: number | null) {
   const client = useQueryClient()
@@ -16,11 +16,13 @@ export function useMountCheck(id?: number | null) {
   const [dismissed, setDismissed] = useState('')
   const [second, setSecond] = useState(false)
   const [expanded, setExpanded] = useState(false)
+  const [perspective, setPerspective] = useState<Perspective>('lower')
   if (previousId !== id) {
     setPreviousId(id)
     setApproved('')
     setDismissed('')
     setExpanded(false)
+    setPerspective('lower')
     setSecond(false)
   }
   const data = query.data
@@ -56,10 +58,11 @@ export function useMountCheck(id?: number | null) {
         {second && <Alert showIcon type="error" title="确认带病上模？" description="提交上机后将记录确认人、时间、孔位和缺陷快照，待修事项继续保留。"/>}
         {gentle && <p>{gentle}</p>}
         <div style={{ maxHeight: '26vh', overflowY: 'auto' }}>
-          {open.map(p => <p className="cad-red" key={p.code}>{p.number}号 · {p.code} {p.face} · {p.defect} {p.note}</p>)}
+          {open.map(p => <p className="cad-red" key={p.code}>{p.number}号 · {p.code} {p.face} · {p.defect} {p.note}
+            {data.layout && !!p.spots?.length && <small> · {spotSummary(p.spots, viewTransform(data.layout, perspective))}</small>}</p>)}
         </div>
-        <Button block onClick={() => setExpanded(!expanded)}>{expanded ? '收起' : '展开'} CAD 穴位图</Button>
-        {expanded && data.layout && <CavityDrawing compact asset={data.asset_code} layout={data.layout} points={data.points}/>}
+        <Button block onClick={() => { setExpanded(!expanded); setPerspective('lower') }}>{expanded ? '收起' : '展开'} CAD 穴位图</Button>
+        {expanded && data.layout && <CavityDrawing compact asset={data.asset_code} layout={data.layout} points={data.points} perspective={perspective} onPerspective={setPerspective}/>}
       </Modal>
     </>}
   </div>

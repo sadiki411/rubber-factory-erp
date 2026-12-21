@@ -1,7 +1,7 @@
 import { useId, useMemo, useRef, useState, type PointerEvent } from 'react'
 import { App, Button, Input } from 'antd'
 import { MinusOutlined, PlusOutlined, PrinterOutlined, UndoOutlined } from '@ant-design/icons'
-import { findCell, geometry, matchesFace, type Cell, type Layout, type Point } from './layout'
+import { findCell, geometry, matchesFace, spotSummary, viewTransform, type Cell, type Layout, type Perspective, type Point } from './layout'
 import './cavities.css'
 
 interface Props {
@@ -14,6 +14,8 @@ interface Props {
   heat?: boolean
   face?: string
   compact?: boolean
+  perspective?: Perspective
+  onPerspective?: (value: Perspective) => void
 }
 
 type Position = { x: number; y: number }
@@ -21,7 +23,7 @@ const initial = { x: 0, y: 0, scale: 1 }
 const distance = (a: Position, b: Position) => Math.hypot(a.x - b.x, a.y - b.y)
 const mid = (a: Position, b: Position) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 })
 
-function printDrawing(svg: SVGSVGElement, mirror: boolean, face: string) {
+function printDrawing(svg: SVGSVGElement, title: string, face: string) {
   const frame = document.createElement('iframe')
   frame.style.cssText = 'position:fixed;width:1px;height:1px;right:0;bottom:0;border:0'
   document.body.append(frame)
@@ -36,26 +38,29 @@ function printDrawing(svg: SVGSVGElement, mirror: boolean, face: string) {
   const copy = svg.cloneNode(true) as SVGSVGElement
   copy.removeAttribute('style')
   copy.querySelectorAll('[data-selection]').forEach(node => node.remove())
-  doc.body.append(copy, `${mirror ? '水平镜像 · 修模对照' : '正视图'} ${face ? '只看' + face + '待修' : '全部模面'} 红色 = 待修 × = 死定点`)
+  doc.body.append(copy, `${title} · ${face ? '只看' + face + '待修' : '全部模面'} · 红色待修 × 死定点 · 红白小点为孔内位置`)
   win.onafterprint = () => frame.remove()
   win.focus()
   win.print()
   window.setTimeout(() => frame.remove(), 120000)
 }
 
-export function CavityDrawing({ layout, asset, points, selected = [], onPick, editing, heat, face = '', compact }: Props) {
+export function CavityDrawing({ layout, asset, points, selected = [], onPick, editing, heat, face = '', compact, perspective, onPerspective }: Props) {
   const grid = useId().replace(/[^a-zA-Z0-9]/g, '')
-  const { cells, width, height, rows, x0 } = useMemo(() => geometry(layout), [layout])
+  const { cells, width, height, rows, x0, radius: r } = useMemo(() => geometry(layout), [layout])
   const states = useMemo(() => new Map(points.map(point => [point.code, point])), [points])
   const { message } = App.useApp()
-  const [mirror, setMirror] = useState(false)
+  const [localView, setLocalView] = useState<Perspective>('lower')
+  const current = perspective ?? localView
+  const projection = viewTransform(layout, current)
   const [located, setLocated] = useState('')
   const viewport = useRef<HTMLDivElement>(null)
   const svg = useRef<SVGSVGElement>(null)
   const pointers = useRef(new Map<number, Position>())
   const transform = useRef(initial)
   const tap = useRef<{ start: Position; code: string } | null>(null)
-  const x = (value: number) => mirror ? width - value : value
+  const x = (value: number) => projection.x(value, width)
+  const y = (value: number) => projection.y(value, height)
   const view = (next: typeof initial) => {
     const box = viewport.current!
     const limit = (size: number, value: number) => Math.sign(value) * Math.min(Math.abs(value), size * (next.scale - 1) / 2)
@@ -112,23 +117,36 @@ export function CavityDrawing({ layout, asset, points, selected = [], onPick, ed
     const box = viewport.current!
     const unit = Math.min(box.clientWidth / width, box.clientHeight / height)
     const scale = Math.min(40, Math.max(2, 1.3 / unit))
-    view({ scale, x: (width / 2 - x(cell.x)) * scale * unit, y: (height / 2 - cell.y) * scale * unit })
+    view({ scale, x: (width / 2 - x(cell.x)) * scale * unit, y: (height / 2 - y(cell.y)) * scale * unit })
     setLocated(cell.code)
   }
+  const changeView = (next: Perspective) => {
+    view(initial)
+    if (onPerspective) onPerspective(next)
+    else setLocalView(next)
+  }
   const stampLeft = layout.stamp.startsWith('左')
-  const stampY = layout.stamp.endsWith('前') ? height - 88 : 88
+  const stampY = y(layout.stamp.endsWith('前') ? height - 88 : 88)
   const hinge = layout.hinge
   const horizontal = hinge === '前' || hinge === '后'
+  const largeRing = layout.shape === 'ring' && r >= 28
+  const hit = r + 4
   return <div className="cad-drawing">
+    <div className="cad-views">
+      {(['lower', 'upper', 'mirror'] as const).map((v, i) => <Button key={v} aria-pressed={current === v}
+        type={current === v ? 'primary' : v === 'mirror' ? 'text' : 'default'}
+        onClick={() => changeView(v === 'mirror' && current === v ? 'lower' : v)}>
+        {['下模视图', '上模掀开视图', '⇄ 左右镜像'][i]}
+      </Button>)}
+    </div>
     <div className="cad-tools">
       <Button aria-label="缩小" icon={<MinusOutlined />} onClick={() => zoom(1 / 1.45)} />
       <Button aria-label="放大" icon={<PlusOutlined />} onClick={() => zoom(1.45)} />
-      <Button icon={<UndoOutlined />} onClick={() => { view(initial); setLocated(''); setMirror(false) }}>重置</Button>
-      <Button type={mirror ? 'primary' : 'default'} aria-pressed={mirror} onClick={() => { view(initial); setMirror(!mirror) }}>⇄ {mirror ? '已镜像' : '水平镜像'}</Button>
-      {!compact && !editing && <Button icon={<PrinterOutlined />} onClick={() => printDrawing(svg.current!, mirror, face)}>打印 A4 穴位图</Button>}
+      <Button icon={<UndoOutlined />} onClick={() => { changeView('lower'); setLocated('') }}>重置</Button>
+      {!compact && !editing && <Button icon={<PrinterOutlined />} onClick={() => printDrawing(svg.current!, projection.title, face)}>打印 A4 穴位图</Button>}
       {!editing && <Input.Search aria-label="按孔号搜索" className="cad-search" placeholder="顺号或 R1-C1" enterButton="定位" onSearch={locate} />}
     </div>
-    {mirror && <div className="cad-mirror">水平镜像 · 修模对照用，孔位编号不变</div>}
+    {current !== 'lower' && <div className="cad-mirror">{projection.title}</div>}
     <div ref={viewport} className="cad-viewport" style={{ aspectRatio: `${width}/${height}` }}
       onPointerDown={down} onPointerMove={move} onPointerUp={end} onPointerCancel={end}
       onLostPointerCapture={e => { pointers.current.delete(e.pointerId); tap.current = null }}>
@@ -139,9 +157,9 @@ export function CavityDrawing({ layout, asset, points, selected = [], onPick, ed
         </pattern></defs>
         <rect width={width} height={height} fill="white" />
         <rect width={width} height={height} fill={`url(#${grid})`} />
-        <text x={width / 2} y={28} fontSize="20" fontWeight="700" textLength={asset.length > 22 ? width - 32 : undefined} lengthAdjust="spacingAndGlyphs">{asset} {mirror ? '· 镜像' : ''}</text>
-        <text x={width / 2} y={58} fontSize="18" fontWeight="600">机台后侧(上)</text>
-        <text x={width / 2} y={height - 44} fontSize="18" fontWeight="600">操作员前侧(下)</text>
+        <text x={width / 2} y={28} fontSize="20" fontWeight="700" textLength={asset.length > 16 ? width - 32 : undefined} lengthAdjust="spacingAndGlyphs">{asset} · {current === 'upper' ? '上模掀开' : current === 'mirror' ? '左右镜像' : '下模'}</text>
+        <text x={width / 2} y={58} fontSize="18" fontWeight="600">{projection.top}</text>
+        <text x={width / 2} y={height - 44} fontSize="18" fontWeight="600">{projection.bottom}</text>
         <text x={width / 2} y={height - 16} fontSize="16">长 × 宽 {layout.width ?? '—'} × {layout.height ?? '—'} mm</text>
         <rect x="40" y="70" width={width - 80} height={height - 140} rx="8" stroke="#205283" strokeWidth="3" fill="none"/>
         <rect x="46" y="76" width={width - 92} height={height - 152} rx="4" stroke="#729bba" fill="none"/>
@@ -149,11 +167,11 @@ export function CavityDrawing({ layout, asset, points, selected = [], onPick, ed
         <text x={x(width - 20)} y={height / 2 + 6} fontSize="20">右</text>
         {layout.stamp && <g><path transform={`translate(${x(stampLeft ? 61 : width - 61)} ${stampY})`} d="M0 -9L9 0L0 9L-9 0Z" fill="#c17b13"/>
           <text x={x(stampLeft ? 98 : width - 98)} y={stampY + 5} fontSize="13">钢印角</text></g>}
-        {hinge && <g transform={`translate(${x(horizontal ? width / 2 : hinge === '左' ? 58 : width - 58)} ${horizontal ? hinge === '前' ? height - 90 : 90 : height / 2}) rotate(${horizontal ? 0 : -90})`}>
+        {hinge && <g transform={`translate(${x(horizontal ? width / 2 : hinge === '左' ? 58 : width - 58)} ${y(horizontal ? hinge === '前' ? height - 90 : 90 : height / 2)}) rotate(${horizontal ? 0 : -90})`}>
           <text y="5" fontSize="14">活页孔侧</text>
           {[-40, 40].map(cx => <circle key={cx} cx={cx} r="6" fill="white" stroke="#164677" strokeWidth="2"/>)}
         </g>}
-        {rows.map(row => <text key={row.row} x={x(x0 - 31)} y={row.y + 136} fontSize="13" textAnchor={mirror ? 'start' : 'end'}>{row.label}</text>)}
+        {rows.map(row => <text key={row.row} x={x(x0 - r - 12)} y={y(row.y)} dominantBaseline="central" fontSize="13" textAnchor={projection.flipX ? 'start' : 'end'}>{row.label}</text>)}
         {cells.map(cell => {
           if (!cell.number && !editing) return null
           const p = states.get(cell.code)
@@ -163,21 +181,28 @@ export function CavityDrawing({ layout, asset, points, selected = [], onPick, ed
           const color = dead ? '#263746' : red ? '#da2a39' : '#f5fbff'
           const label = cell.label + ' ' + cell.code + (cell.number ? ` · ${cell.number}号` : ' · 无孔')
           const marked = selected.includes(cell.code) || located === cell.code
-          return <g key={cell.code} transform={`translate(${x(cell.x)} ${cell.y})`} data-code={cell.code}
+          return <g key={cell.code} transform={`translate(${x(cell.x)} ${y(cell.y)})`} data-code={cell.code}
             role="button" aria-label={label} aria-pressed={marked} tabIndex={0} style={{ cursor: 'pointer' }}
             onClick={event => { if (event.detail === 0) pick(cell) }}
             onKeyDown={event => { if (['Enter', ' '].includes(event.key)) { event.preventDefault(); pick(cell) } }}>
-            <title>{[label, dead ? '死定点' : red ? '待修' : '', p?.face, p?.defect, p?.note].filter(Boolean).join(' ')}</title>
-            <rect x="-24" y="-23" width="48" height="46" fill="transparent"/>
-            {marked && <rect data-selection="" x="-23" y="-22" width="46" height="44" rx="7" fill="#ffe999" stroke="#d67700" strokeWidth="3"/>}
-            {!cell.number ? <circle r="16" stroke="#7391a7" strokeDasharray="3 3" fill="#e1e9ed"/> :
-              layout.shape === 'square' ? <rect x="-18" y="-18" width="36" height="36" fill={color} stroke={stroke} strokeWidth="2"/> :
-                <circle r="19" fill={color} stroke={stroke} strokeWidth="2"/>}
-            {layout.shape === 'ring' && !!cell.number && <circle r="15" fill="none" stroke={red || dead ? 'white' : stroke}/>}
-            <text y={dead ? 0 : 5} fontSize={dead ? 19 : cell.number > 999 ? 11 : 14} fontWeight="700" fill={dead || red ? 'white' : '#17466d'}>{dead ? '×' : cell.number || '＋'}</text>
+            <title>{[label, dead ? '死定点' : red ? '待修' : '', p?.face, p?.defect, p?.note, spotSummary(p?.spots, projection)].filter(Boolean).join(' ')}</title>
+            <rect x={-hit} y={-hit} width={2 * hit} height={2 * hit} fill="transparent"/>
+            {marked && <rect data-selection="" x={-hit} y={-hit} width={2 * hit} height={2 * hit} rx="7" fill="#ffe999" stroke="#d67700" strokeWidth="3"/>}
+            {!cell.number ? <circle r={r - 3} stroke="#7391a7" strokeDasharray="3 3" fill="#e1e9ed"/> :
+              layout.shape === 'square' ? <rect x={-r} y={-r} width={2 * r} height={2 * r} fill={color} stroke={stroke} strokeWidth="2"/> :
+                <circle r={r} fill={largeRing && red ? '#ffb4b9' : color} stroke={stroke} strokeWidth={largeRing && red ? 4 : 2}/>}
+            {layout.shape === 'ring' && !!cell.number && <>
+              <circle r={r * .78} fill="none" stroke={dead || (red && !largeRing) ? 'white' : stroke}
+                strokeOpacity={largeRing ? .6 : 1} strokeDasharray={largeRing ? '4 3' : undefined}/>
+              {largeRing && <circle r={r * .56} fill={dead ? color : 'white'} stroke={stroke} strokeWidth={red ? 3 : 1.5}/>}
+            </>}
+            <text y={dead ? 0 : 5} fontSize={dead ? 19 : cell.number > 999 ? 11 : Math.max(14, r * .3)} fontWeight="700" fill={dead || (red && !largeRing) ? 'white' : red ? stroke : '#17466d'}>{dead ? '×' : cell.number || '＋'}</text>
             {dead && <text y="12" fill="white" fontSize="11">{cell.number}</text>}
-            {heat && !!p?.repairs && <g><rect x="4" y="-24" width="22" height="15" rx="5" fill="#b6edcc" stroke="#479b69"/>
+            {heat && !!p?.repairs && <g transform={`translate(${r - 19} ${19 - r})`}><rect x="4" y="-24" width="22" height="15" rx="5" fill="#b6edcc" stroke="#479b69"/>
               <text x="15" y="-13" fontSize="11" fontWeight="600" fill="#125633">{p.repairs}</text></g>}
+            {!!cell.number && (p?.status !== 'OPEN_REPAIR' || red) && p?.spots?.map(s =>
+              <circle key={s.id} data-spot={s.id} cx={projection.x(s.x) * r} cy={projection.y(s.y) * r}
+                r={Math.max(3, r * .082)} stroke="white" strokeWidth={r > 40 ? 2.4 : 1.4} fill="#e0001c"/>)}
           </g>
         })}
       </svg>

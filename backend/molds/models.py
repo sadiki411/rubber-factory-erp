@@ -321,6 +321,7 @@ class CavityPoint(models.Model):
     note = models.CharField(max_length=300, blank=True)
     method = models.CharField(max_length=300, blank=True)
     repairs = models.PositiveIntegerField(default=0)
+    spots = models.JSONField(default=list, blank=True)
 
     class Meta:
         constraints = [

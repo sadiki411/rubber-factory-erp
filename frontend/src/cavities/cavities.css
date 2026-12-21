@@ -14,6 +14,8 @@
 .cad-page h2 { font-size: 22px }
 .cad-page h4 { margin-top: 18px }
 .cad-red { color: #bb182b; font-weight: 700 }
+.cad-summary { display: flex; flex-wrap: wrap; gap: 4px 10px; white-space: nowrap }
+.cad-summary span:first-child { flex-basis: 100%; color: #50677e }
 .cad-workspace { display: grid; grid-template-columns: minmax(0,1fr) minmax(304px, 340px); align-items: start; gap: 16px }
 .cad-editor { grid-template-columns: minmax(310px,340px) minmax(0,1fr) }
 .cad-panel { min-width: 0; padding: 16px; border: 1px solid var(--line); border-radius: 14px; background: #fff; overflow-wrap: anywhere }
@@ -61,6 +63,24 @@
 .cad-status .ant-tag { margin: 0 }
 .cad-status .ant-btn { padding-inline: 4px; font-size: 13px }
 .cad-notice { margin: 10px 0 }
+.cad-views, .cad-presets { display: grid; gap: 6px; margin: 4px 0 10px }
+.cad-views { grid-template-columns: 1fr 1.4fr 1fr }
+.cad-views .ant-btn { padding-inline: 3px; font-weight: 600 }
+.cad-drawing .cad-views .ant-btn:last-child { font-size: 13px; font-weight: 400 }
+.cad-presets { grid-template-columns: repeat(5,minmax(0,1fr)) }
+.cad-page .cad-presets .ant-btn { flex-direction: column; height: 58px; gap: 1px; padding: 2px }
+.cad-remap { display: grid; gap: 8px; padding: 10px; background: #f2f7ff; border-radius: 8px }
+.cad-remap .ant-checkbox-wrapper { display: flex; align-items: flex-start; font-size: 14px }
+.cad-spots { background: #f5faff; border: 1px solid #ccdfef; border-radius: 10px; padding: 10px; margin: 8px 0 14px; line-height: 1.65 }
+.cad-spot-row { display: flex; align-items: center; gap: 8px; margin-block: 6px }
+.cad-mini { flex: none; display: block; width: 66px; height: 66px; padding: 0; border: 1px solid #c2d9ed; border-radius: 8px; background: white; cursor: zoom-in }
+.cad-ring { display: block; width: 100%; max-width: 340px; margin-inline: auto; user-select: none; touch-action: manipulation; -webkit-tap-highlight-color: transparent }
+.cad-spot-dialog .cad-ring { background-color: #fff; background-size: 12px 12px; background-image: linear-gradient(#e8f1f8 1px,transparent 1px),linear-gradient(90deg,#e8f1f8 1px,transparent 1px) }
+.cad-spot-dialog .cad-views { grid-template-columns: 1fr 1fr }
+.cad-spot-dialog .cad-spot-row .ant-btn { padding-inline: 4px }
+.cad-spot-dialog .ant-input { min-width: 0; min-height: 44px; font-size: 16px }
+.cad-spot-hint { color: #435d75; text-align: center; margin: 6px 0 }
+.cad-spot-dialog .cad-mirror { margin: 0 0 4px; padding: 4px 0 }
 @media (max-width: 1100px) {
   .cad-workspace { grid-template-columns: minmax(0, 1fr) }
 }
@@ -74,4 +94,7 @@
   .cad-search.ant-input-search { max-width: none }
   .cad-viewport { max-height: 49vh }
   .cad-choices button { font-size: 13px }
+  .cad-drawing .cad-views .ant-btn { padding-inline: 1px; font-size: 13px }
+  .cad-views { gap: 4px }
+  .cad-spot-dialog .ant-modal-body { max-height: 72dvh }
 }

@@ -6,7 +6,7 @@ from rest_framework.test import APIClient
 
 from erp.permissions import DISPATCH_READONLY_GROUP_NAME, READ_ONLY_GROUP_NAME, TABLET_GROUP_NAME
 from molds.cavities import coordinates, LayoutSerializer
-from molds.models import CavityEvent, CavityPoint, MoldAsset
+from molds.models import CavityEvent, CavityMap, CavityPoint, MoldAsset
 from production.models import ProductionRun, ProductionStation
 from production.services import seed_default_stations
 from .helpers import SeededRackMixin
@@ -42,6 +42,91 @@ class CavityTests(SeededRackMixin, TestCase):
 
     def mark(self, **kwargs):
         self.send("OPEN_REPAIR", face="下模", defect="崩口", **kwargs)
+
+    def test_legacy_double_rows_reverse_without_rewriting_history(self):
+        layout = self.client.get(self.url).json()["layout"]
+        self.assertEqual((layout.pop("row_order"), layout["hinge"]), ("bottom-up", "后"))
+        layout.update(kind="double", rows=6, columns=13)
+        CavityMap.objects.filter(mold=self.mold).update(layout=layout)
+        self.assertEqual(self.client.get(self.url).json()["layout"]["row_order"], "top-down")
+        self.assertNotIn("row_order", CavityMap.objects.get().layout)
+        codes = ["R1-C1", "R12-C1", "R2-C13", "R4-C8", "R5-C11", "R11-C1", "R6-C4"]
+        for code in codes:
+            self.mark(code=code, note=code)
+        self.send("EDIT", note="前次更正", spots=[dict(id="a", x=0, y=-1)])
+        old = list(CavityEvent.objects.order_by("pk").values())
+        changed = {**layout, "row_order": "bottom-up"}
+        self.send("LAYOUT", layout=changed, expected=400)
+        self.send("LAYOUT", layout={**changed, "rows": 7}, remap_rows=True, expected=400)
+        self.send("LAYOUT", layout=changed, remap_rows=True, sync_default=True, expected_default=11, expected=400)
+        self.assertCountEqual(CavityPoint.objects.values_list("code", flat=True), codes)
+        result = self.send("LAYOUT", layout=changed, remap_rows=True)
+        self.assertEqual(len(coordinates(result["layout"])), 156)
+        self.assertEqual(list(CavityEvent.objects.order_by("pk").values())[:-1], old)
+        self.assertEqual(CavityEvent.objects.first().after["remapped_rows"]["1"], 12)
+        self.assertEqual(len(result["points"]), 7)
+        for point in result["points"]:
+            row, col = point["code"][1:].split("-C")
+            history = self.client.get(self.url + "?history=1&code=" + point["code"]).json()["events"]
+            original = f"R{13 - int(row)}-C{col}"
+            self.assertEqual({event["code"] for event in history}, {original})
+            self.assertEqual(history[-1]["after"]["note"], original)
+        self.send("UNDO", code="R12-C1")
+        self.assertEqual(CavityPoint.objects.get(code="R12-C1").note, "R1-C1")
+        self.assertEqual(CavityPoint.objects.get(code="R1-C1").note, "R12-C1")
+
+    def test_staggered_bounds_and_hidden_overrides(self):
+        self.mark(code="R1-C10")
+        changed = {**self.layout, "row_order": "top-down"}
+        self.send("LAYOUT", layout=changed, remap_rows=True, expected=400)
+        self.assertEqual(CavityMap.objects.get().revision, self.version)
+        self.assertEqual(CavityPoint.objects.get().code, "R1-C10")
+        equal = {**self.layout, "columns": 10, "even_columns": 10, "hidden": ["R2-C2"], "overrides": {"3": 5}}
+        self.send("LAYOUT", layout=equal)
+        result = self.send("LAYOUT", layout={**equal, "row_order": "top-down"}, remap_rows=True)
+        self.assertEqual(result["layout"]["hidden"], ["R9-C2"])
+        self.assertEqual(result["layout"]["overrides"], {"8": 5})
+        self.assertTrue(result["layout"]["offset_first"])
+        self.assertEqual(result["points"][0]["code"], "R10-C10")
+        result = self.send("LAYOUT", layout={**result["layout"], "row_order": "bottom-up"}, remap_rows=True)
+        self.assertFalse(result["layout"].get("offset_first"))
+        self.assertEqual(result["layout"]["hidden"], ["R2-C2"])
+        self.send("UNDO", code="R1-C10")
+        self.assertEqual(CavityPoint.objects.get().status, "CLEAR")
+
+    def test_spot_validation_and_zones(self):
+        spot = dict(id="a", x=0, y=-1)
+        for bad in ({"id": 1}, {"id": "a" * 17}, {"x": "NaN"}, {"y": "inf"}, {"x": -1.21},
+                    {"y": 1.21}, {"zone": "错"}, {"note": "a" * 61}):
+            self.mark(expected=400, spots=[{**spot, **bad}])
+        self.mark(expected=400, spots=[spot, spot])
+        self.mark(expected=400, spots=[{**spot, "id": str(i)} for i in range(21)])
+        self.mark(spots=[dict(id=str(i), x=r, y=0) for i, r in enumerate((0, .66, .88, 1.2))])
+        self.assertEqual([s["zone"] for s in CavityPoint.objects.get().spots], ["内圈", "中径", "中径", "外圈"])
+
+    def test_spot_lifecycle_and_undo(self):
+        first = [dict(id="p", x=0, y=-1, zone="外圈", note="外缘")]
+        second = [dict(id="q", x=.5, y=0, zone="内侧", note="")]
+        self.mark(spots=first, note="原备注")
+        p = self.send("EDIT", spots=second)["points"][0]
+        self.assertEqual((p["note"], p["spots"]), ("原备注", second))
+        event = CavityEvent.objects.first()
+        self.assertEqual((event.before["spots"], event.after["spots"]), (first, second))
+        for action in ("UNDO", "EDIT", "FINISH", "REOPEN"):
+            self.assertEqual(self.send(action)["points"][0]["spots"], first)
+        self.assertEqual(self.send("DELETE")["points"][0]["spots"], [])
+        self.send("UNDO")
+        self.assertEqual(self.send("DEAD_CAVITY")["points"][0]["spots"], first)
+        self.client.force_authenticate(self.admin)
+        self.assertEqual(self.send("RELEASE")["points"][0]["spots"], [])
+        self.assertEqual(self.send("DEAD_CAVITY", spots=second)["points"][0]["spots"], second)
+
+    def test_undo_legacy_event_without_spots(self):
+        self.mark()
+        event = CavityEvent.objects.first()
+        previous = {key: value for key, value in event.after.items() if key != "spots"}
+        event.diagram.events.create(code=event.code, action="EDIT", actor=self.user, before=previous, after=previous)
+        self.assertEqual(self.send("UNDO")["points"][0]["spots"], [])
 
     def test_layouts_defaults_coordinate_stability_and_conflict(self):
         for kind, total in [("grid", 100), ("offset", 95), ("double", 200), ("double-offset", 190)]:
