@@ -12,11 +12,11 @@
 
 ## 1. 版本与开发进度
 
-当前生产入口为 [erp.dxpolymer.com](https://erp.dxpolymer.com/)，最近复核成功的生产部署基线为 `928f0b2fa4eb0e70d45d4236f4fc5f824c424678`。代码、隔离验收、发布和真实账务分开记录。全站规则梳理的源码基线为 `a58ec3d`。
+当前生产入口为 [erp.dxpolymer.com](https://erp.dxpolymer.com/)，最近复核成功的生产部署基线为 `059dbc96263d166ddbabf93dc625f5f857e1ce41`。代码、隔离验收、发布和真实账务分开记录。全站规则梳理的源码基线为 `a58ec3d`。
 
 | 状态 | 功能和依据 |
 | --- | --- |
-| **12 月 21 日后道派工两项修复已完成隔离验证** | 弱网重试可刷新退出，人工暂停可在现场派工页续接，最近记录区分已续接旧段。见 HD-03、HD-06 及下方记录。发布证据待回填。 |
+| **12 月 21 日后道派工两项修复已上线** | `059dbc9`（含 `8aaecd6`）的[全量 CI 与镜像](https://github.com/sadiki411/rubber-factory-erp/actions/runs/50730583057)和[更新前备份及生产部署](https://github.com/sadiki411/rubber-factory-erp/actions/runs/50733383378/job/156552196651)成功。弱网重试可刷新退出，人工暂停可在现场派工页续接，最近记录区分已续接旧段。见 HD-03、HD-06 及下方记录。 |
 | **12 月 21 日模具穴位图 V2 已上线** | `928f0b2` 的 [全量 CI 与镜像](https://github.com/sadiki411/rubber-factory-erp/actions/runs/50715505436)和[更新前备份及部署](https://github.com/sadiki411/rubber-factory-erp/actions/runs/50718617127/job/156505458595)成功。活页翻转、行号保护、孔内精准位置和大孔预设见 MR-04、MR-05 及 V2 记录。正式 216-16 的原图和 7 个待修点核对一致。 |
 | **12 月 21 日桌面导航修复已上线** | `86b2f0f` 的 [CI 与镜像](https://github.com/sadiki411/rubber-factory-erp/actions/runs/50700410317)和[生产部署](https://github.com/sadiki411/rubber-factory-erp/actions/runs/50703505177/job/156457589619)成功。侧栏独立滚动，收紧间距并移除重复页脚。已复核公网健康和四份静态资源。见下方回归记录。 |
 | **12 月 21 日模具穴位图与定点修模已上线** | `6fd972e` 的 [全量 CI 与镜像](https://github.com/sadiki411/rubber-factory-erp/actions/runs/50649224571)、[更新前备份及生产部署](https://github.com/sadiki411/rubber-factory-erp/actions/runs/50652439428/job/156296803215)成功。已复核服务、页面资源和匿名权限。现场对模、手机与实体打印待验，详见 MR-04～06 及下方记录。 |
@@ -49,7 +49,9 @@
 - **隔离验收。** 独立 SQLite 后端派工 58 项、前端派工 4 个文件 40 项通过。覆盖断网、超时、502/503、401/403、原请求防连点、刷新失败留锁与读回后解锁。合成数据分别从主屏重新开工和「继续」续接，验证旧段时间及可用按钮、分客户提醒、同规格不同来源、同人不同工序、多人、撤回及下班自动暂停。类型检查、生产构建、迁移一致性和部署静态检查通过。ESLint 无错误，4 条原有热更新警告。一次本地前端测试进程启动超时，4 个文件原样重跑全部通过。
 - **浏览器演练。** 无头 Chrome 配合内存库和合成数据，1024×640 横屏模拟保存后丢失响应、502 和约 20 秒超时，原请求反复发送只留一段工时和一条回执。768×1024 竖屏核对 403 隐藏旧数据、只读刷新退出及重新点 79.5X3 续接。390 像素窄屏验证暂停段完工及核对未派上后重新开工。
 - **追加修复。** 横屏主屏下滚后暂停丢响应，原告警两按钮在可视区上方 241 像素。为一并修正，已取消 `8aaecd6` 的[首轮 CI](https://github.com/sadiki411/rubber-factory-erp/actions/runs/50728865636)，[部署跳过](https://github.com/sadiki411/rubber-factory-erp/actions/runs/50729634152)。红框出现时自动滚入视野，复测两按钮均完整可见，未增加悬浮层。
-- **验证边界。** 本次只更新网页和服务端，已指向新域名的 Android 外壳刷新或重开即可，无 APK 内置资源变更。实机切网、平板触控和 Android WebView 仍待现场核验。
+- **正式发布。** `059dbc96263d166ddbabf93dc625f5f857e1ce41` 的[后端全量 1,025 项和接口校验](https://github.com/sadiki411/rubber-factory-erp/actions/runs/50730583057/job/156543301482)、[前端 85 个文件 528 项、lint 和构建](https://github.com/sadiki411/rubber-factory-erp/actions/runs/50730583057/job/156543301308)、[后端镜像验证和双镜像发布](https://github.com/sadiki411/rubber-factory-erp/actions/runs/50730583057)均通过。OpenAPI 仍有库存、补货接口的 10 类原有诊断。[部署任务](https://github.com/sadiki411/rubber-factory-erp/actions/runs/50733383378/job/156552196651)于 13:12 完成更新前备份，13:13 通过拉取、启动和检查，backend 与 web 均健康且运行镜像修订号均等于上述提交。
+- **公网只读复核。** 13:13 匿名 GET 首页、`/dispatch`、`/healthz` 和 `/api/health/` 均为 200，服务及数据库正常。匿名派工、时效报表、操作留痕均为 403。线上 `index-CSHxLofE.js`、`index-DUfqh9hC.css`、`DispatchPage-4pkni5a4.js` 和 `DispatchPage-BzOjfJce.css` 与本地验证的构建逐字节一致。未使用正式账号登录或试写派工。
+- **验证边界。** 本次只更新网页和服务端，已指向新域名的 Android 外壳刷新或重开即可，无 APK 内置资源变更。[Android 测试、lint 和调试构建](https://github.com/sadiki411/rubber-factory-erp/actions/runs/50730583084/job/156543301481)通过，未发布新 APK。实机切网、平板触控和 Android WebView 仍待现场核验。
 
 ### 12 月 21 日模具 CAD 穴位图 V2（北京时间）
 
