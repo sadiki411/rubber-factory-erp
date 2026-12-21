@@ -88,7 +88,6 @@ export function AppShell({ user, onLogout }: Props) {
             </div>
           </div>
           <div className="sider-menu-scroll">{menu}</div>
-          <div className="sider-footer">生产 · 品检 · 模具</div>
         </Sider>
       ) : (
         <Drawer
