@@ -12,11 +12,11 @@
 
 ## 1. 版本与开发进度
 
-当前生产入口为 [erp.dxpolymer.com](https://erp.dxpolymer.com/)，最近复核成功的生产部署基线为 `6fd972ee169e63c3f0ee27cff20e5ca25ef241a7`。代码、隔离验收、发布和真实账务分开记录。全站规则梳理的源码基线为 `a58ec3d`。
+当前生产入口为 [erp.dxpolymer.com](https://erp.dxpolymer.com/)，最近复核成功的生产部署基线为 `86b2f0fa830960cf2f13d612b9e0d51cb7ddfc09`。代码、隔离验收、发布和真实账务分开记录。全站规则梳理的源码基线为 `a58ec3d`。
 
 | 状态 | 功能和依据 |
 | --- | --- |
-| **12 月 21 日桌面导航修复待发布** | 负责人确认桌面侧栏独立滚动、收紧间距并移除重复页脚。见下方回归记录。 |
+| **12 月 21 日桌面导航修复已上线** | `86b2f0f` 的 [CI 与镜像](https://github.com/sadiki411/rubber-factory-erp/actions/runs/50700410317)和[生产部署](https://github.com/sadiki411/rubber-factory-erp/actions/runs/50703505177/job/156457589619)成功。侧栏独立滚动，收紧间距并移除重复页脚。已复核公网健康和四份静态资源。见下方回归记录。 |
 | **12 月 21 日模具穴位图与定点修模已上线** | `6fd972e` 的 [全量 CI 与镜像](https://github.com/sadiki411/rubber-factory-erp/actions/runs/50649224571)、[更新前备份及生产部署](https://github.com/sadiki411/rubber-factory-erp/actions/runs/50652439428/job/156296803215)成功。已复核服务、页面资源和匿名权限。现场对模、手机与实体打印待验，详见 MR-04～06 及下方记录。 |
 | **12 月 20 日新域名与新机自动部署已复核** | `aedc397` 的 [CI 与镜像](https://github.com/sadiki411/rubber-factory-erp/actions/runs/50615265115)和[生产部署第二次执行](https://github.com/sadiki411/rubber-factory-erp/actions/runs/50616916574/job/156186053285)成功。旧机 ERP 已单独停服冷备。安卓 v1.3.0 已验签，OPPO 覆盖安装与扫码待验。 |
 | **12 月 20 日平板派工与现场只读已上线** | `4233997` 的 [CI 与镜像](https://github.com/sadiki411/rubber-factory-erp/actions/runs/50587218809)、[生产部署](https://github.com/sadiki411/rubber-factory-erp/actions/runs/50589358837)、[创建专号](https://github.com/sadiki411/rubber-factory-erp/actions/runs/50589680850) 均成功。已登录复核，旧 OPPO 实机待验。 |
@@ -47,6 +47,8 @@
 - **隔离复现。** Chrome 加载旧版构建，使用模拟管理会话显示全部 14 项。1366×768、1440×800 下「模具 Excel 导入」底边均在第 1035 像素，滚轮操作后菜单滚动距离仍为零。
 - **浏览器回归。** 隔离生产构建中，1366×768、1440×800 下最后一项底边均在第 766 像素，初始即可见。1366×640 下滚动 144 像素到达菜单底部。三个尺寸均用鼠标点击「模具 Excel 导入」「货架配置」并核对跳转。右侧滚动时侧栏位置不变，侧栏滚到底继续滚动也没有带动右侧。390×844 下抽屉保留 44 像素行高，滚动点击可进入导入页。未用正式账号，未验手机、平板实机或 Android WebView。
 - **本地检查。** Node.js 22 下 lint 无错误，4 条原有 Fast Refresh 警告。临时目录按锁文件安装依赖，类型检查及生产构建通过。前端首次通过 84 个文件 514 项，另一个测试文件因临时目录缺少仓库内的原型 HTML 未加载。补齐原文件后该文件 2 项通过，合计 85 个文件 516 项。未修改测试。
+- **正式发布。** `86b2f0fa830960cf2f13d612b9e0d51cb7ddfc09` 的[前端全量测试及构建](https://github.com/sadiki411/rubber-factory-erp/actions/runs/50700410317/job/156447722765)、[后端测试、接口校验及镜像发布](https://github.com/sadiki411/rubber-factory-erp/actions/runs/50700410317)通过。[部署任务](https://github.com/sadiki411/rubber-factory-erp/actions/runs/50703505177/job/156457589619)于 08:51 完成更新前备份和服务更新，脚本校验 backend、web 均健康且运行镜像修订号与本次提交一致。本次无新增迁移，未写入正式业务记录。
+- **公网只读复核。** 08:52 匿名 GET 首页、`/rack-config`、`/imports`、`/healthz` 和 `/api/health/` 均为 200，服务与数据库正常。线上 `index-wk95ngJi.js`、`index-DUfqh9hC.css`、`RackConfigPage-BlT_1Zsm.js`、`ImportPage-exvqEEz2.js` 与隔离验过的构建逐字节一致。登录后的点击与滚动结论来自上述隔离回归。
 
 ### 12 月 20 日确认、21 日上线的实物模具穴位图与定点修模（北京时间）
 
