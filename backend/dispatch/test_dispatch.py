@@ -114,6 +114,56 @@ class DispatchTests(DispatchFixtures, APITestCase):
         self.assertEqual(sources()[self.ck]["stage"], "MANUAL")
         self.assertTrue(self.start(self.ck, version=2))
 
+    def test_paused_check_restarted_or_resumed_preserves_previous_time(self):
+        for action, key, worker in (("start", self.ak, self.worker), ("resume", self.ck, self.other)):
+            with self.subTest(action=action):
+                first = self.start(key, employee_id=worker.pk)
+                self.record("pause", first)
+                paused = next(r for r in self.get_board()["logs"] if r["id"] == first)
+                self.assertTrue(paused["pause_pending"])
+                self.assertFalse(paused["pause_superseded"])
+                second = self.start(key, at(10)) if action == "start" else self.record("resume", first, at(10))["log_id"]
+                for status in ("ACTIVE", "DONE"):
+                    if status == "DONE":
+                        self.record("finish", second, at(11))
+                    rows = {r["id"]: r for r in self.get_board()["logs"]}
+                    self.assertEqual(rows[second]["status"], status)
+                    self.assertFalse(rows[second]["pause_pending"])
+                    self.assertTrue(rows[first]["pause_superseded"])
+                    self.assertFalse(rows[first]["pause_pending"])
+                    self.assertEqual((rows[first]["status"], rows[first]["effective_seconds"], rows[first]["ended_at"]),
+                                     ("PAUSED", 3600, at(9).isoformat()))
+
+    def test_pending_pauses_are_scoped_to_worker_source_and_process(self):
+        first = self.start(self.ak)
+        self.record("pause", first)
+        other_worker = self.start(self.ak, at(9), employee_id=self.other.pk)
+        other_process = self.start(self.ak, at(9), process="TRIM")
+        self.record("pause", other_process, at(10))
+        other_source = self.start(self.ck, at(10))
+        rows = {r["id"]: r for r in self.get_board()["logs"]}
+        self.assertEqual({pk for pk, r in rows.items() if r["pause_pending"]}, {first, other_process})
+        self.assertFalse(any(r["pause_superseded"] for r in rows.values()))
+        self.assertEqual((rows[other_source]["status"], rows[other_worker]["status"]), ("ACTIVE", "ACTIVE"))
+        self.record("finish", other_worker, at(11))
+        self.assertFalse(any(r["pause_pending"] for r in self.get_board()["logs"]))
+
+    def test_only_latest_valid_pause_pending_for_both_tablet_and_manager(self):
+        first = self.start(self.ak)
+        self.record("pause", first)
+        latest = self.record("resume", first, at(10))["log_id"]
+        self.record("pause", latest, at(11))
+        voided = self.start(self.ak, at(12))
+        self.record("void", voided, at(13))
+        temp = self.start(f"product:{self.product.pk}:A", at(13), temporary=True, process="REWORK")
+        self.record("pause", temp, at(14))
+        for user in (self.tablet, self.user):
+            self.client.force_login(user)
+            rows = self.get_board()["logs"]
+            self.assertEqual([r["id"] for r in rows if r["pause_pending"]], [latest])
+            self.assertFalse(next(r for r in rows if r["id"] == latest)["pause_superseded"])
+            self.assertEqual(any(r["id"] == voided for r in rows), user == self.user)
+
     def test_machine_pending_only_latest_pause_until_resumed_rerouted_or_finished(self):
         self.client.force_login(self.user)
 
@@ -131,6 +181,7 @@ class DispatchTests(DispatchFixtures, APITestCase):
         self.assertEqual(pending(), [first])
         second = self.record("resume", first, at(10))["log_id"]
         self.assertEqual(pending(), [])
+        self.assertTrue(next(r for r in self.get_board()["logs"] if r["id"] == first)["pause_superseded"])
         self.record("pause", second, at(11))
         self.assertEqual(pending(), [second])
         self.record("void", second, at(11, 10))
@@ -165,6 +216,8 @@ class DispatchTests(DispatchFixtures, APITestCase):
         self.assertFalse(SourceState.objects.exists())
         next_day = {r["id"]: r for r in self.get_board(at(8, day=19))["logs"]}
         self.assertTrue(next_day[machine.pk]["machine_pending"])
+        self.assertTrue(next_day[machine.pk]["pause_pending"])
+        self.assertTrue(next_day[whole.pk]["pause_pending"])
         continued = self.record("resume", machine.pk, at(8, day=19))["log_id"]
         self.assertEqual(self.record("finish", continued, at(9, day=19))["stage"], "DONE")
         self.assertEqual(self.record("finish", whole.pk, at(9, day=19))["stage"], "CHOOSE")
@@ -200,6 +253,7 @@ class DispatchTests(DispatchFixtures, APITestCase):
         self.assertEqual(rows[short]["effective_seconds"], 9 * 3600)
         self.assertEqual(rows[second]["effective_seconds"], 23400)
         self.assertTrue(rows[short]["auto_paused"])
+        self.assertTrue(rows[short]["pause_pending"])
         self.assertEqual(rows[short]["status"], "PAUSED")
         self.record("edit", short, at(9, day=19), employee_id=self.other.pk, process="CHECK",
                     source_key=self.ak, started_at=at(7), ended_at=at(20), overtime=True)
@@ -471,6 +525,7 @@ class DispatchTests(DispatchFixtures, APITestCase):
         self.a.save(update_fields=["status"])
         self.assertTrue(self.get_board()["logs"][0]["source"]["archived"])
         self.record("pause", log)
+        self.assertFalse(self.get_board()["logs"][0]["pause_pending"])
         self.record("resume", log, at(10), expected=400)
         self.record("edit", log, at(11), employee_id=self.worker.pk, source_key=self.ck,
                     process="CHECK", started_at=at(8), ended_at=at(9))

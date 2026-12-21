@@ -13,9 +13,10 @@ export type Panel =
   | { kind: 'edit' | 'void' | 'restore'; log: WorkLog }
   | { kind: 'logout' }
 
-export function People({ employees, active, selected, choose }: {
+export function People({ employees, active, paused = [], selected, choose }: {
   employees: Employee[]
   active: WorkLog[]
+  paused?: WorkLog[]
   selected: number[]
   choose: (id: number) => void
 }) {
@@ -23,10 +24,12 @@ export function People({ employees, active, selected, choose }: {
     {!employees.length && <p>没有可选人员，请负责人检查员工档案</p>}
     {employees.map(e => {
       const work = active.find(a => a.employee_id === e.id && a.process !== 'MACHINE')
+      const pending = paused.filter(log => log.employee_id === e.id).length
       const chosen = selected.includes(e.id)
       return <button key={e.id} className={work ? 'dp-working' : undefined} aria-pressed={chosen} onClick={() => choose(e.id)}>
         <b>{chosen ? <CheckCircleFilled /> : <UserOutlined />} {e.name}</b>
         {work && <small><PlayCircleFilled />{steps[work.process]} · {work.source.specification}</small>}
+        {pending > 0 && <small>暂停 {pending} 项</small>}
       </button>
     })}
   </div>
@@ -68,11 +71,12 @@ export function Resume({ log, board, send }: { log: WorkLog; board: Board; send:
   </div>
 }
 
-export function Start({ panel, selected, board, active, send }: {
+export function Start({ panel, selected, board, active, paused, send }: {
   panel: Extract<Panel, { kind: 'start' }>
   selected?: number
   board: Board
   active: WorkLog[]
+  paused?: WorkLog[]
   send: Send
 }) {
   const { source, machine, temporary } = panel
@@ -93,7 +97,7 @@ export function Start({ panel, selected, board, active, send }: {
       <div className="dp-split"><h3>安排给谁？可多选</h3>
         {!!ids.length && <button onClick={() => setIds([])}>清空换人</button>}
       </div>
-      <People employees={board.employees} active={active} selected={ids}
+      <People employees={board.employees} active={active} paused={paused} selected={ids}
         choose={id => setIds(ids.includes(id) ? ids.filter(i => i !== id) : [...ids, id])} />
     </div>}
     {choices.length > 1 && <div className="dp-options dp-steps">{choices.map(step =>

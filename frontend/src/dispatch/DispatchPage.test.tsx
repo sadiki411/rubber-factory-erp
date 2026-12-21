@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { ApiError, apiFetch } from '../api/client'
 import DispatchPage from './DispatchPage'
@@ -143,6 +143,76 @@ it('临时返工按产品开始，网络丢回复后只按原请求重试，误�
   expect(screen.queryByText('选临时产品')).toBeNull()
 })
 
+const exitRetry = '刷新核对 / 退出重试'
+async function interruptStart() {
+  await renderBoard()
+  click(/甲工/)
+  click(/安排看整模/)
+  api.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+  click(/开始看整模/)
+  await screen.findByText('无法连接服务器，请检查网络')
+}
+
+it('重试逐次给出进度和超时、网关错误，两个出口互斥且只发送原请求', async () => {
+  await interruptStart()
+  const fail = (count: number, error: Error) => {
+    let reject!: (reason: Error) => void
+    api.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail }))
+    click('用原请求重试')
+    const retry = screen.getByRole('button', { name: `重试中…（第 ${count} 次）` })
+    expect(retry).toBeDisabled()
+    expect(screen.getByRole('button', { name: exitRetry })).toBeDisabled()
+    fireEvent.click(retry)
+    reject(error)
+  }
+  fail(1, new DOMException('Aborted', 'AbortError'))
+  await screen.findByText('请求超时(20秒)')
+  fail(2, new ApiError(502, 'Bad Gateway'))
+  expect(await screen.findByText('服务器繁忙(502)')).toBeVisible()
+  expect(api.mock.calls).toHaveLength(4)
+  for (const [, init] of api.mock.calls.slice(1)) {
+    expect(init).toMatchObject({ method: 'POST', body: api.mock.calls[1][1]?.body, cache: 'no-store' })
+  }
+})
+
+it('离线核对也会尝试 GET，失败留锁，读到新状态才退出且不重复开工', async () => {
+  await interruptStart()
+  onlineManager.setOnline(false)
+  try {
+    api.mockRejectedValueOnce(new ApiError(503, 'Unavailable'))
+    click(exitRetry)
+    await screen.findByText('服务器繁忙(503)')
+    expect(screen.getByRole('button', { name: /开始看整模/ })).toBeDisabled()
+    board.logs = [timer]
+    click(exitRetry)
+    await close()
+    expect(await screen.findByText('已刷新最新状态，请核对刚才是否已派工，如未派上请重新操作')).toBeVisible()
+    expect(screen.getByRole('button', { name: /完工/ })).toBeEnabled()
+    expect(api.mock.calls.filter(([, init]) => init?.body)).toHaveLength(1)
+    expect(api.mock.calls.slice(2).map(([path, init]) => [path, init?.cache, init?.body])).toEqual([
+      ['/api/dispatch/', 'no-store', undefined], ['/api/dispatch/', 'no-store', undefined],
+    ])
+  } finally {
+    onlineManager.setOnline(true)
+  }
+})
+
+it.each([401, 403])('核对被拒 %i 提示登录并隐藏过期数据，旧查询错误不吞掉原请求重试', async status => {
+  await interruptStart()
+  api.mockRejectedValueOnce(new ApiError(status, 'Forbidden'))
+  click(exitRetry)
+  await screen.findByText(/请重新登录/)
+  expect(screen.queryByText('产品甲')).toBeNull()
+  api.mockRejectedValueOnce(new ApiError(status, 'Forbidden'))
+  click('用原请求重试')
+  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('请重新登录'))
+  expect(api.mock.calls[3][1]?.body).toBe(api.mock.calls[1][1]?.body)
+  click('用原请求重试')
+  await screen.findByText('已下机待安排')
+  expect(calls[0]).toEqual(JSON.parse(String(api.mock.calls[1][1]?.body)))
+  expect(screen.queryByText(/网络中断/)).toBeNull()
+})
+
 it('事后可改人、补关联退货、延长加班，保留未改时间精度', async () => {
   board.logs = [{ ...timer, process: 'REWORK', source: product, status: 'PAUSED', temporary: true,
     started_at: '2026-12-18T02:30:15.123456Z', ended_at: '2026-12-18T10:00:00Z' }]
@@ -281,6 +351,80 @@ it('仅列出仍可继续的最新机检暂停段，可直接完工，同规格�
   click(/完工/)
   await waitFor(() => expect(screen.queryByText('已暂停的机检任务')).toBeNull())
   expect(calls[0]).toMatchObject({ action: 'finish', log_id: 10, version: 3 })
+})
+
+it.each(['resume', 'start'])('人工暂停后通过 %s 续接，清除主屏提醒，旧段只保留更正和撤回', async action => {
+  const source: Source = { ...finished, stage: 'MANUAL', specification: '79.5X3', customer: 'C', pieces_per_pack: 25 }
+  const first: WorkLog = { ...timer, id: 9, process: 'CHECK', source }
+  board.sources = [source]
+  board.logs = [first]
+  update = cmd => {
+    if (cmd.action === 'pause') {
+      board.logs = [{ ...first, status: 'PAUSED', pause_pending: true, ended_at: '2026-12-18T03:00:00Z', effective_seconds: 1800 }]
+    } else if (cmd.action === action) {
+      board.logs = [
+        { ...first, id: timer.id, started_at: '2026-12-18T03:15:00Z' },
+        { ...board.logs[0], pause_pending: false, pause_superseded: true },
+      ]
+    }
+  }
+  await renderBoard()
+  click(/甲工/)
+  click(/暂停/)
+  await screen.findByText('已暂停待续接')
+  expect(screen.getByRole('button', { name: /甲工.*暂停 1 项/ })).toBeVisible()
+  if (action === 'resume') {
+    click(/继续/)
+    expect(calls[1]).toMatchObject({ action: 'resume', log_id: first.id, version: first.version })
+  } else {
+    click(/79.5X3.*安排人工检/)
+    const dialog = within(screen.getByRole('dialog'))
+    fireEvent.click(dialog.getByRole('button', { name: /甲工.*暂停 1 项/ }))
+    click(/开始初检/)
+    await close()
+    expect(calls[1]).toMatchObject({ action: 'start', employee_id: 1, source_key: source.key, process: 'CHECK' })
+  }
+  await screen.findByText(/进行中/)
+  expect(screen.queryByText('已暂停待续接')).toBeNull()
+  expect(screen.queryByText('暂停 1 项')).toBeNull()
+  click('最近记录')
+  const [current, old] = screen.getAllByRole('article')
+  expect(current).toHaveTextContent('进行中')
+  expect(old).toHaveTextContent('暂停段 · 已续接')
+  expect(old).toHaveTextContent('30 分')
+  expect(old).not.toHaveTextContent('已暂停')
+  expect(within(old).queryByRole('textbox')).toBeNull()
+  expect(within(old).getAllByRole('button')).toHaveLength(2)
+  expect(within(old).getByRole('button', { name: '更正 / 加班' })).toBeEnabled()
+  expect(within(old).getByRole('button', { name: /点错了·撤回/ })).toBeEnabled()
+})
+
+it('人工暂停按客户筛选，切规格仍可完工，精确排除进行中的同人同来源同工序', async () => {
+  const paused: WorkLog = { ...timer, status: 'PAUSED', pause_pending: true }
+  board.logs = [
+    { ...timer, id: 11 }, paused,
+    { ...paused, id: 12, employee_id: 2 },
+    { ...paused, id: 13, process: 'TRIM' },
+    { ...paused, id: 14, source: { ...finished, key: 'run:9:8', run_id: 9 } },
+    { ...paused, id: 15, source: { ...finished, customer: 'C', key: 'order:4' }, auto_paused: true },
+    { ...paused, id: 16, process: 'MACHINE', employee_id: null },
+    { ...paused, id: 17, temporary: true },
+  ]
+  update = cmd => {
+    if (cmd.action === 'finish') board.logs = board.logs.map(r => r.id === cmd.log_id
+      ? { ...r, status: 'DONE', pause_pending: false } : r)
+  }
+  await renderBoard(true)
+  click('翔邦')
+  expect(screen.getByRole('button', { name: /甲工.*看整模.*暂停 2 项/ })).toBeVisible()
+  expect(screen.getByRole('button', { name: /乙工.*暂停 1 项/ })).toBeVisible()
+  expect(screen.getAllByRole('button', { name: /继续/ })).toHaveLength(3)
+  click('艾斯霖')
+  fireEvent.change(screen.getByLabelText('规格'), { target: { value: '另一规格' } })
+  expect(screen.getByText(/下班已暂停/)).toBeVisible()
+  click(/完工/)
+  await waitFor(() => expect(screen.queryByText('已暂停待续接')).toBeNull())
+  expect(calls[0]).toMatchObject({ action: 'finish', log_id: 15, version: 3 })
 })
 
 it('搜索连续输入不丢焦点，规格和材质只匹配本列，全队列按精确、前缀、包含排序，点选只留该值', async () => {

@@ -102,11 +102,26 @@ def board(manager):
     if not manager:
         rows = rows.exclude(status="VOID").exclude(process="MACHINE")
     data, machines = [], set()
+    seen, continued = set(), set()
     for row in rows:
         src = source_for_log(row, items)
         record = public_log(row, src, now)
-        # WorkLog is ordered by latest start, then latest id. A later resume,
-        # finish or void supersedes the old pause without changing its history.
+        # Newest start first (then newest id). Compare exact assignments, not
+        # specifications. Use the displayed status so shift cutoffs work on GET.
+        status = record["status"]
+        record["pause_pending"] = record["pause_superseded"] = False
+        if not row.temporary and status != WorkLog.Status.VOID:
+            key = (row.employee_id, row.source_key, row.process)
+            if status == WorkLog.Status.PAUSED:
+                record["pause_pending"] = (
+                    key not in seen and not src.get("archived") and src["stage"] not in (Stage.DONE, Stage.SKIP)
+                )
+                record["pause_superseded"] = key in continued
+            elif status in (WorkLog.Status.ACTIVE, WorkLog.Status.DONE):
+                continued.add(key)
+            seen.add(key)
+
+        # The machine queue is per source and a void still takes it off that queue.
         record["machine_pending"] = False
         if row.process == WorkLog.Process.MACHINE and not row.temporary:
             record["machine_pending"] = (

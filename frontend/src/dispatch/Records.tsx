@@ -30,6 +30,9 @@ export function Records({ board, logs, send, open, readOnly, history, manager }:
       const machine = log.process === 'MACHINE'
       const done = log.status === 'DONE'
       const removed = log.status === 'VOID'
+      const superseded = log.status === 'PAUSED' && log.pause_superseded
+      const status = superseded ? '暂停段 · 已续接'
+        : log.auto_paused && log.status === 'PAUSED' ? '下班已暂停' : statusNames[log.status]
       const temporary = log.temporary && log.source.customer !== 'B'
       const ref = { log_id: log.id, version: log.version }
       const resume = () => {
@@ -39,11 +42,12 @@ export function Records({ board, logs, send, open, readOnly, history, manager }:
         }
         send({ action: done ? 'reopen' : 'resume', ...ref }, '已从现在开始计时')
       }
-      const pausedMessage = machine ? '已暂停，可在品检机页继续' : '已暂停，可到最近记录继续'
+      const pausedMessage = machine ? '已暂停，可在品检机页继续'
+        : log.temporary ? '已暂停，可到最近记录继续' : '已暂停，可在现场派工页继续'
       return <article className={'dp-box dp-record' + (removed ? ' dp-void' : '')} key={log.id}>
         <div>
           <h3>{log.employee_name || (machine ? '品检机' : '未指定')} · {log.source.specification} / {log.source.material}</h3>
-          <p><b>{temporary ? '临时返工' : (log.temporary ? '无单 · ' : '') + steps[log.process]}</b> · {log.auto_paused && log.status === 'PAUSED' ? '下班已暂停' : statusNames[log.status]}</p>
+          <p><b>{temporary ? '临时返工' : (log.temporary ? '无单 · ' : '') + steps[log.process]}</b> · {status}</p>
           <small>{sourceLabel(log.source)}</small>
           {log.source.archived && <p className="dp-callout">原来源已停用，请更正关联</p>}
           <p>{beijingTime(log.started_at)} {log.ended_at && '至 ' + beijingTime(log.ended_at)}
@@ -53,7 +57,7 @@ export function Records({ board, logs, send, open, readOnly, history, manager }:
         </div>
         {!readOnly && <div className="dp-stack">
           {removed ? manager && <button onClick={() => open({ kind: 'restore', log })}>恢复记录</button> : <>
-            <form key={log.version} className="dp-stack" onSubmit={event => {
+            {!superseded && <form key={log.version} className="dp-stack" onSubmit={event => {
               event.preventDefault()
               if (!done) send({ action: 'finish', ...ref, ...enteredOutput(event.currentTarget, log) }, '已完工')
             }}>
@@ -64,13 +68,13 @@ export function Records({ board, logs, send, open, readOnly, history, manager }:
                   : !log.source.archived && <button type="button" onClick={resume}><PlayCircleFilled /> {done ? '重新打开' : '继续'}</button>}
                 {!done && <button type="submit" className="dp-primary"><CheckCircleFilled /> 完工</button>}
               </div>
-            </form>
+            </form>}
             {!history && machine && !log.source.archived && log.source.stage === 'MACHINE' &&
               <button onClick={() => send({
                 action: 'route', source_key: log.source.key, version: log.source.version, stage: 'MANUAL',
               }, '已改回人工检')}>改回人工检</button>}
             {(history || log.source.archived) && <button onClick={() => open({ kind: 'edit', log })}>
-              {log.source.archived ? '更正关联' : temporary ? '更正 / 关联退货单'
+              {superseded ? '更正 / 加班' : log.source.archived ? '更正关联' : temporary ? '更正 / 关联退货单'
                 : !active && log.source.customer !== 'A' && !machine && log.process !== 'WHOLE' ? '更正 / 补录产出' : '更正 / 加班'}
             </button>}
             <button className="dp-danger" onClick={() => open({ kind: 'void', log })}><UndoOutlined /> 点错了·撤回/删除</button>

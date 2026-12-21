@@ -9,7 +9,7 @@ import { ProductCard } from './ProductCard'
 import { ProductList, Queue } from './Queue'
 import { RecordEditor } from './RecordEditor'
 import { Records } from './Records'
-import { denied, useDispatch } from './useDispatch'
+import { denied, loginError, useDispatch } from './useDispatch'
 import type { CustomerFilter, Source } from './types'
 import './dispatch.css'
 
@@ -51,7 +51,7 @@ export default function DispatchPage({ manager, readOnly, onLogout, onBrowse }: 
   const [panel, setPanel] = useState<Panel>()
   const [logoutError, setLogoutError] = useState(false)
   const client = useQueryClient()
-  const { query, send, busy, error, notice, clear, uncertain, retry } = useDispatch(manager, readOnly, (result, action, board) => {
+  const { query, send, busy, error, notice, clear, uncertain, retry, retrying, retryCount, retryError, recover } = useDispatch(manager, readOnly, (result, action, board) => {
     const source = board?.sources.find(s => s.key === result.source_key)
     if (action === 'finish' || action === 'pause' || action === 'void') {
       // Leave the other workers' forms mounted, including any unsubmitted counts.
@@ -70,14 +70,31 @@ export default function DispatchPage({ manager, readOnly, onLogout, onBrowse }: 
   const board = query.data
   const refresh = () => void client.invalidateQueries({ queryKey: ['dispatch'] })
   const browse = onBrowse && <button onClick={onBrowse} disabled={busy || !!uncertain}><SearchOutlined />查资料</button>
-  if (denied(query.error) || !board) return <div className="dp dp-stack">
-    <h1>品检派工</h1>
-    {query.error || query.isPaused
-      ? <><p role="alert">{query.error?.message || '网络已断开，请先联网'}</p><button onClick={refresh}>重新读取</button></>
-      : <p>正在读取派工…</p>}
-    {browse}
-    {onLogout && <button onClick={() => void onLogout()}>退出登录</button>}
+  const retryAlert = uncertain && <div role="alert" className="dp-alert">
+    <div>网络中断，结果还没确认。请核对刚才的操作，不要重复派工。
+      {retryError && <div>{retryError}</div>}
+    </div>
+    <div className="dp-tools">
+      <button disabled={busy || readOnly} onClick={retry}>
+        {retrying ? `重试中…（第 ${retryCount} 次）` : '用原请求重试'}
+      </button>
+      <button disabled={busy} onClick={async () => {
+        // A refreshed board may have different versions from the open form.
+        if (await recover()) setPanel(undefined)
+      }}>{busy && !retrying ? '刷新核对中…' : '刷新核对 / 退出重试'}</button>
+    </div>
   </div>
+  if (denied(query.error) || !board) {
+    const reason = denied(query.error) ? loginError : query.error?.message
+    return <div className="dp dp-stack">
+      <h1>品检派工</h1>
+      {retryAlert}
+      {reason && reason !== retryError && <p role="alert">{reason}</p>}
+      {!uncertain && (query.error ? <button onClick={refresh}>重新读取</button> : <p>正在读取派工…</p>)}
+      {browse}
+      {onLogout && <button disabled={busy} onClick={() => void onLogout()}>退出登录</button>}
+    </div>
+  }
   const machine = manager && screen === 'machine'
   const inScope = (s: Source) => customer === 'AC' ? s.customer === 'A' || s.customer === 'C' : s.customer === customer
   const sources = board.sources.filter(inScope)
@@ -89,16 +106,19 @@ export default function DispatchPage({ manager, readOnly, onLogout, onBrowse }: 
     log.process !== 'MACHINE' && (selected ? log.employee_id === selected : latest.includes(log.id)))
   // Only the server can distinguish an outstanding pause from a segment already continued.
   const runningKeys = new Set(current.map(log => log.source.key))
-  const paused = machine ? logs.filter(log => log.machine_pending && log.process === 'MACHINE'
+  const pausedMachines = machine ? logs.filter(log => log.machine_pending && log.process === 'MACHINE'
     && log.status === 'PAUSED' && log.source.stage === 'MACHINE' && !log.source.archived && !runningKeys.has(log.source.key)) : []
-  const occupied = new Set([...runningKeys, ...paused.map(log => log.source.key)])
+  const pausedManual = logs.filter(log => log.pause_pending && log.process !== 'MACHINE' && log.status === 'PAUSED'
+    && !log.temporary && !log.source.archived && !log.pause_superseded
+    && !active.some(work => !work.temporary && work.employee_id === log.employee_id
+      && work.source.key === log.source.key && work.process === log.process))
+  const paused = machine ? pausedMachines : pausedManual
+  const occupied = new Set([...runningKeys, ...pausedMachines.map(log => log.source.key)])
   const waiting = machine ? sources.filter(s => !occupied.has(s.key)) : sources
   const chosen = board.employees.find(e => e.id === selected)
   const shared = { board, manager, send, open, readOnly }
-  const refreshError = (query.error || query.isPaused) && <div className="dp-alert" role="alert">刷新失败，显示上次读取结果。请联网后刷新再操作。</div>
-  const feedback = uncertain
-    ? <div role="alert" className="dp-alert">网络中断，结果还没确认。请核对刚才的操作，不要重复派工。
-      <button disabled={busy} onClick={retry}>用原请求重试</button></div>
+  const refreshError = !uncertain && (query.error || query.isPaused) && <div className="dp-alert" role="alert">刷新失败，显示上次读取结果。请联网后刷新再操作。</div>
+  const feedback = uncertain ? retryAlert
     : error ? <div role="alert" className="dp-alert">{error}</div>
     : busy ? <div role="status" className="dp-success">正在保存…</div>
     : notice && <div role="status" className="dp-success">{notice}<button onClick={clear}>知道了</button></div>
@@ -108,7 +128,7 @@ export default function DispatchPage({ manager, readOnly, onLogout, onBrowse }: 
       <div><h1>品检派工</h1><small>更新于 {beijingTime(board.now)}</small></div>
       <div className="dp-tools">
         {browse}
-        <button onClick={refresh} disabled={query.isFetching}><ReloadOutlined spin={query.isFetching} />刷新</button>
+        <button onClick={refresh} disabled={busy || !!uncertain || query.isFetching}><ReloadOutlined spin={query.isFetching} />刷新</button>
         <FullScreen />
         {onLogout && <button onClick={() => open({ kind: 'logout' })}><LogoutOutlined />退出</button>}
       </div>
@@ -136,7 +156,7 @@ export default function DispatchPage({ manager, readOnly, onLogout, onBrowse }: 
               {customer === 'B' ? ' 华橡无单派工 / 返工' : ' 临时返工/补检'}
             </button>
           </div>
-          <People employees={board.employees} active={active} selected={selected ? [selected] : []}
+          <People employees={board.employees} active={active} paused={pausedManual} selected={selected ? [selected] : []}
             choose={id => { setLatest([]); clear(); setSelected(id === selected ? undefined : id) }} />
           {!current.length && active.some(log => log.process !== 'MACHINE') && <small>点正在做的人员，可暂停、完工或撤回。</small>}
         </section>}
@@ -146,7 +166,7 @@ export default function DispatchPage({ manager, readOnly, onLogout, onBrowse }: 
         </section>}
         {machine && !!current.length && <p className="dp-callout">换规格 · 点下面的产品开始，自动结束上一项机检。</p>}
         {!!paused.length && <section className="dp-paused">
-          <h2>已暂停的机检任务</h2>
+          <h2>{machine ? '已暂停的机检任务' : '已暂停待续接'}</h2>
           <Records logs={paused} {...shared} />
         </section>}
         {!machine && !readOnly && <div className="dp-split dp-hint">
@@ -173,7 +193,7 @@ export default function DispatchPage({ manager, readOnly, onLogout, onBrowse }: 
         {feedback}
         <fieldset disabled={busy || !!uncertain || !!query.error || query.isPaused}>
           {panel.kind === 'temporary' && <ProductList sources={sources} open={open} />}
-          {panel.kind === 'start' && <Start panel={panel} board={board} active={working} selected={chosen?.id} send={send} />}
+          {panel.kind === 'start' && <Start panel={panel} board={board} active={working} paused={pausedManual} selected={chosen?.id} send={send} />}
           {panel.kind === 'resume' && <Resume log={panel.log} board={board} send={send} />}
           {panel.kind === 'route' && <ChooseRoute source={panel.source} send={send} />}
           {panel.kind === 'edit' && <RecordEditor log={panel.log} board={board} manager={manager} send={send} />}

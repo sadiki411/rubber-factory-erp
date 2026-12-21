@@ -48,6 +48,8 @@ export interface WorkLog {
   overtime: boolean
   auto_paused: boolean
   machine_pending?: boolean
+  pause_pending?: boolean
+  pause_superseded?: boolean
   pack_count?: number | null
   pieces_per_pack_snapshot?: number | null
   output_pieces?: number | null
