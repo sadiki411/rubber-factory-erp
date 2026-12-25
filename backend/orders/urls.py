@@ -1,6 +1,7 @@
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 from .overview_views import OrderOverviewView, WorkbenchView
+from .settlement_views import PriceConfirm, PriceHistory, PricePreview
 from .customer_inspection_views import OrderCustomerInspectionView, OrderCustomerInspectionPrintView, ProductCustomerInspectionView
 
 from .views import (
@@ -37,6 +38,9 @@ router.register(
 
 
 urlpatterns = [
+    path("settlement-prices/", PriceHistory.as_view(), name="settlement-prices"),
+    path("settlement-prices/preview/", PricePreview.as_view(), name="settlement-preview"),
+    path("settlement-prices/confirm/", PriceConfirm.as_view(), name="settlement-confirm"),
     path("orders/<int:pk>/customer-inspection/", OrderCustomerInspectionView.as_view(), name="order-customer-inspection"),
     path("orders/<int:pk>/customer-inspection/print/", OrderCustomerInspectionPrintView.as_view(), name="order-customer-inspection-print"),
     path("product-specifications/<int:pk>/customer-inspection/", ProductCustomerInspectionView.as_view(), name="product-customer-inspection"),

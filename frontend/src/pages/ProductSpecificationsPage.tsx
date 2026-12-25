@@ -9,9 +9,10 @@ import { PageTitle } from '../components/PageTitle'
 import { ProductSpecificationDrawer } from '../components/ProductSpecificationDrawer'
 import { MaterialLayoutSummary } from '../components/MaterialLayoutSummary'
 import { ProductStandardsPanel } from '../components/ProductStandardsPanel'
+import { SettlementPrices } from '../components/SettlementPrices'
 import { inspectionModeLabels } from '../components/dispatchDefaults'
 import type { ProductSpecification } from '../types'
-import { useReadOnly } from '../access'
+import { useCanManageBusiness, useReadOnly } from '../access'
 
 function exactText(value: unknown) {
   return value === null || value === undefined || value === '' ? '-' : String(value)
@@ -35,6 +36,7 @@ function moldDetailsText(record: ProductSpecification) {
 
 export function ProductSpecificationsPage() {
   const readOnly = useReadOnly()
+  const manager = useCanManageBusiness()
   const [viewing, setViewing] = useState<ProductSpecification>()
   const screens = Grid.useBreakpoint()
   const mobile = screens.md === false
@@ -84,7 +86,12 @@ export function ProductSpecificationsPage() {
       <PageTitle
         title="产品规格资料"
         description="产品、工艺、硬度和线径上下限统一在原产品资料下维护；订单选用已有产品，工序卡保存当时标准快照。"
-        extra={!readOnly && <Space wrap><Button icon={<FileExcelOutlined />} onClick={() => setImportOpen(true)}>导入产品规格</Button><Button icon={<FileExcelOutlined />} onClick={() => setStandardImportOpen(true)}>导入工艺 / 检验标准</Button><Button type="primary" icon={<PlusOutlined />} onClick={() => openForm()}>新增产品规格</Button></Space>}
+        extra={!readOnly && <Space wrap>
+          {manager && <SettlementPrices />}
+          <Button icon={<FileExcelOutlined />} onClick={() => setImportOpen(true)}>导入产品规格</Button>
+          <Button icon={<FileExcelOutlined />} onClick={() => setStandardImportOpen(true)}>导入工艺 / 检验标准</Button>
+          <Button type="primary" icon={<PlusOutlined />} onClick={() => openForm()}>新增产品规格</Button>
+        </Space>}
       />
       <Card className="filter-card">
         <div className="business-filter-row product-specification-filter-row">
@@ -131,6 +138,7 @@ export function ProductSpecificationsPage() {
 
       <Drawer className="product-specification-view-drawer" open={!!viewing} onClose={() => setViewing(undefined)} size={600} title={viewing ? `${productSpecificationTitle(viewing)} · 产品资料` : '产品资料'} extra={<Button disabled={readOnly} icon={<EditOutlined />} onClick={() => { openForm(viewing); setViewing(undefined) }}>编辑资料</Button>}>
         {viewing && <>
+          {manager && <SettlementPrices key={viewing.id} productId={viewing.id} />}
           {viewing.image && <Image src={viewing.image} alt="产品照片" width={160} />}
           <Typography.Paragraph>默认品检方式 · {inspectionModeLabels[viewing.default_inspection_mode ?? 'UNSET']}</Typography.Paragraph>
           <Typography.Paragraph>每包固定件数 · {viewing.pieces_per_pack ?? '未设置'}</Typography.Paragraph>

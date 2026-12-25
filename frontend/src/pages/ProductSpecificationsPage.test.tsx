@@ -2,11 +2,11 @@ import { App, Grid } from 'antd'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { ReadOnlyContext } from '../access'
+import { BusinessAccessContext, ReadOnlyContext } from '../access'
 import { ProductSpecificationsPage } from './ProductSpecificationsPage'
 
-const api = vi.hoisted(() => ({ list: vi.fn() }))
-vi.mock('../api/client', () => ({ productSpecificationApi: api, toList: (value: unknown) => value }))
+const api = vi.hoisted(() => ({ list: vi.fn(), apiFetch: vi.fn() }))
+vi.mock('../api/client', () => ({ productSpecificationApi: api, apiFetch: api.apiFetch, toList: (value: unknown) => value }))
 vi.mock('../components/ProductSpecificationDrawer', () => ({ ProductSpecificationDrawer: ({ open }: { open: boolean }) => open ? <div>产品编辑表单</div> : null }))
 vi.mock('../components/BusinessImportDrawer', () => ({ BusinessImportDrawer: () => null }))
 vi.mock('../components/ProductStandardsPanel', () => ({ ProductStandardsPanel: () => <div>硬度与尺寸标准入口</div> }))
@@ -22,6 +22,7 @@ describe('product reference before editing', () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(<QueryClientProvider client={client}><ReadOnlyContext value={readOnly}><App><ProductSpecificationsPage /></App></ReadOnlyContext></QueryClientProvider>)
     const product = await screen.findByText('测试圈')
+    expect(screen.queryByText('结算参考价')).not.toBeInTheDocument()
     expect(screen.getByText('500')).toBeInTheDocument()
     const listLayout = within(screen.getByLabelText('一模排料参数'))
     for (const value of ['大条条重', '21 g', '大条数量', '5 条', '小条条重', '11 g', '小条数量', '2 条', '一模排料总重', '127 g']) {
@@ -33,6 +34,7 @@ describe('product reference before editing', () => {
     expect(screen.queryByText('产品编辑表单')).not.toBeInTheDocument()
     expect(screen.getByText('二烤参考（不代表本批已执行）')).toBeInTheDocument()
     const dialog = within(screen.getByRole('dialog'))
+    expect(dialog.queryByText('本产品结算参考价')).not.toBeInTheDocument()
     expect(dialog.getByText('每包固定件数 · 500')).toBeInTheDocument()
     expect(dialog.getByText('321mm / 21g')).toBeInTheDocument()
     expect(dialog.getByText('127 g')).toBeInTheDocument()
@@ -42,5 +44,23 @@ describe('product reference before editing', () => {
     const edit = dialog.getByRole('button', { name: /编辑资料/ })
     if (readOnly) expect(edit).toBeDisabled()
     else { await user.click(edit); expect(screen.getByText('产品编辑表单')).toBeInTheDocument() }
+  })
+  it('reads only on manager request, uses the exact product ID and clears the dialog on read-only override', async () => {
+    api.apiFetch.mockResolvedValue({ rows: [] })
+    const client = new QueryClient()
+    const page = (readOnly: boolean) => <QueryClientProvider client={client}><BusinessAccessContext value>
+      <ReadOnlyContext value={readOnly}><App><ProductSpecificationsPage /></App></ReadOnlyContext>
+    </BusinessAccessContext></QueryClientProvider>
+    const { rerender } = render(page(false))
+    expect(screen.getByText('结算参考价')).toBeInTheDocument()
+    const user = userEvent.setup()
+    await user.click(await screen.findByText('测试圈'))
+    expect(api.apiFetch).not.toHaveBeenCalled()
+    await user.click(await screen.findByText('本产品结算参考价'))
+    expect(api.apiFetch).toHaveBeenCalledWith('/api/orders/settlement-prices/?product_id=1', expect.objectContaining({ cache: 'no-store' }))
+    expect(await screen.findByText('暂无结算参考价')).toBeInTheDocument()
+    expect(screen.queryByText('导入翔邦月表')).not.toBeInTheDocument()
+    rerender(page(true))
+    expect(screen.queryByText(/结算参考价/)).not.toBeInTheDocument()
   })
 })

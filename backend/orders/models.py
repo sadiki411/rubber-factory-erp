@@ -598,3 +598,49 @@ class OrderYieldRemainder(TimeStampedModel):
         on_delete=models.PROTECT,
         related_name="order_yield_remainders",
     )
+
+
+class SettlementImport(models.Model):
+    """Private provenance. Public import history must never expose these uploads."""
+
+    imported_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    imported_at = models.DateTimeField(auto_now_add=True)
+    scope_sha256 = models.CharField(max_length=64, blank=True)
+    statement_sha256 = models.JSONField()
+
+
+class SettlementPrice(models.Model):
+    """Append-only monthly, pre-tax CNY per piece. No financial postings."""
+
+    class Supply(models.TextChoices):
+        UNKNOWN = "UNKNOWN", "待核"
+        NORMAL = "NORMAL", "正常"
+        SUPPLEMENT = "SUPPLEMENT", "补料"
+
+    batch = models.ForeignKey(SettlementImport, on_delete=models.PROTECT)
+    product = models.ForeignKey(ProductSpecification, on_delete=models.PROTECT, related_name="+")
+    customer = models.CharField(max_length=100)
+    month = models.CharField(max_length=7)
+    code = models.CharField(max_length=8)
+    project = models.CharField(max_length=200)
+    spec = models.CharField(max_length=200)
+    material = models.CharField(max_length=100)
+    supply_type = models.CharField(max_length=12, choices=Supply.choices, default=Supply.UNKNOWN)
+    price = models.DecimalField(max_digits=14, decimal_places=6)
+    quantity = models.PositiveBigIntegerField("客户入库列账件数")
+    source_rows = models.JSONField()
+    order_ids = models.JSONField("产品身份核对依据")
+    evidence = models.CharField(max_length=32)
+
+    class Meta:
+        ordering = ["-month", "code", "supply_type"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("customer", "code", "month", "supply_type"),
+                name="unique_settlement_month_price",
+            ),
+            models.CheckConstraint(
+                condition=Q(price__gt=0, quantity__gt=0, supply_type__in=["UNKNOWN", "NORMAL", "SUPPLEMENT"]),
+                name="valid_settlement_price",
+            ),
+        ]

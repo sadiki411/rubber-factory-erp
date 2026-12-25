@@ -1,0 +1,75 @@
+.settlement-prices {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+
+.price-tools, .price-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.price-tools > .ant-input-affix-wrapper {
+  flex: 1 1 270px;
+}
+
+.price-tools > .ant-select {
+  min-width: 116px;
+}
+
+.price-actions {
+  justify-content: space-between;
+}
+
+.price-upload {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(270px, 100%), 1fr));
+  min-width: 0;
+  border: 1px solid #dce3ed;
+  border-radius: 8px;
+  padding: 14px;
+  gap: 12px;
+}
+
+.price-upload input[type="file"] {
+  display: block;
+  margin-top: 6px;
+  width: 100%;
+  color: transparent;
+}
+
+.price-upload input::file-selector-button {
+  padding: 6px 12px;
+  border-radius: 6px;
+  border: 1px solid #c8d3e1;
+  color: #164c88;
+  background: white;
+  cursor: pointer;
+}
+
+.price-upload .ant-radio-group {
+  margin-inline-start: 12px;
+}
+
+.price-file-list, .price-upload .price-actions {
+  grid-column: 1 / -1;
+}
+
+.price-file-list:empty {
+  display: none;
+}
+
+.price-months {
+  border-inline-start: 3px solid #3171b5;
+  background: #f3f7fb;
+  font-variant-numeric: tabular-nums;
+  padding: 8px 12px;
+}
+
+.settlement-prices summary {
+  cursor: pointer;
+  color: #215d96;
+}
