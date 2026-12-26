@@ -1,0 +1,95 @@
+name: Provision one field entry account
+on:
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: erp-production-deploy
+  cancel-in-progress: false
+jobs:
+  provision:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify release and create an ordinary user without overwriting accounts
+        shell: bash
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          PROVISION: ${{ secrets.ERP_ACCOUNT_INPUT_20261226 }}
+        run: |
+          set -euo pipefail
+          test -n "$PROVISION"
+          [[ "$DEPLOY_PATH" =~ ^[A-Za-z0-9_./-]+$ ]]
+          port="${DEPLOY_PORT:-22}"
+          [[ "$port" =~ ^[0-9]+$ ]]
+          umask 077
+          dir="$(mktemp -d)"
+          trap 'rm -f "$dir/key" "$dir/known_hosts"; rmdir "$dir"' EXIT
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$dir/key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$dir/known_hosts"
+          remote=(ssh -T -i "$dir/key" -p "$port" -o BatchMode=yes -o StrictHostKeyChecking=yes
+            -o UserKnownHostsFile="$dir/known_hosts" "$DEPLOY_USER@$DEPLOY_HOST")
+          "${remote[@]}" "DEPLOY_PATH='$DEPLOY_PATH' bash -s" <<'CHECK'
+          set -euo pipefail
+          cd "$DEPLOY_PATH"
+          cmd=(docker compose)
+          if ! docker compose version >/dev/null 2>&1; then cmd=(docker-compose); fi
+          revision=7cccc35f620dbce36173fb258a432e5ccf569270
+          for service in backend web; do
+            id="$("${cmd[@]}" ps -q "$service")"
+            test "$(docker inspect --format '{{.State.Health.Status}}' "$id")" = healthy
+            test "$(docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$id")" = "$revision"
+            echo "$service healthy at $revision"
+          done
+          CHECK
+          create="$(cat <<'CREATE'
+          import django, json, os, re, sys
+          os.environ.setdefault("DJANGO_SETTINGS_MODULE", "erp.settings")
+          django.setup()
+          from django.contrib.auth import get_user_model
+          from django.contrib.auth.hashers import PBKDF2PasswordHasher
+          from django.db import transaction
+          from erp.permissions import can_manage_business, is_read_only_user, is_dispatch_tablet, is_dispatch_reader_member
+          def provision():
+              try:
+                  payload = json.loads(sys.stdin.read(1024))
+                  name, hashed = payload["username"], payload["encoded"]
+                  hasher = PBKDF2PasswordHasher()
+                  valid = (set(payload) == {"username", "encoded"}
+                      and re.fullmatch(r"[a-z][a-z0-9_]{20,30}", name)
+                      and re.fullmatch(r"pbkdf2_sha256\$[0-9]{6,8}\$[A-Za-z0-9]{26}\$[A-Za-z0-9+/]{43}=", hashed)
+                      and hasher.decode(hashed)["iterations"] == hasher.iterations)
+                  if not valid:
+                      return False
+                  with transaction.atomic():
+                      users = get_user_model().objects
+                      if users.filter(username__iexact=name).exists():
+                          return False
+                      u = users.create(username=name, password=hashed, first_name="ERP 07", is_active=True,
+                                       is_staff=False, is_superuser=False)
+                      u.refresh_from_db()
+                      if (not u.is_active or u.is_superuser or u.is_staff or u.groups.exists() or u.user_permissions.exists()
+                          or can_manage_business(u) or is_read_only_user(u) or is_dispatch_tablet(u)
+                          or is_dispatch_reader_member(u) or u.password != hashed):
+                          raise ValueError("role check failed")
+                  return True
+              except Exception:
+                  return False
+          if not provision():
+              sys.exit("No account created. Check for an existing account, invalid input or permission mismatch.")
+          print("Created one active non-staff field-entry user. No extra permissions.")
+          CREATE
+          )"
+          [[ "$create" != *"'"* ]]
+          printf '%s' "$PROVISION" | "${remote[@]}" "set -eu
+          cd '$DEPLOY_PATH'
+          if docker compose version >/dev/null 2>&1; then
+            docker compose exec -T backend python -c '$create'
+          else
+            docker-compose exec -T backend python -c '$create'
+          fi"
