@@ -444,7 +444,17 @@ def create_inventory_outbound(data, *, created_by):
         if quantity > container.quantity:
             raise ValueError(f"容器 {container.container_code} 可用数量只有 {container.quantity}。")
         source_location = container.location
-        InventoryOutboundLine.objects.create(outbound=outbound, container=container, quantity=quantity)
+        product = container.batch.product
+        InventoryOutboundLine.objects.create(
+            outbound=outbound, container=container, quantity=quantity,
+            source_snapshot={
+                "product_id": product.product_specification_id, "stock_id": product.pk,
+                "specification": product.specification, "material": product.material,
+                "quality_status": container.batch.quality_status, "batch_no": container.batch.batch_no,
+                "location": source_location.code if source_location else "",
+                "restricted": bool(container.batch.customer_only or container.batch.source_return_case_id),
+            },
+        )
         remaining = container.quantity - quantity
         if remaining == 0:
             container.quantity = 0

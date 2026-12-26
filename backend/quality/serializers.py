@@ -195,6 +195,9 @@ class BatchReadDecimalField(serializers.DecimalField):
     def get_attribute(self, instance):
         lines = getattr(instance, '_prefetched_objects_cache', {}).get('lines')
         if lines is not None:
+            # A counted supplement has no measured weight. Do not invent a zero.
+            if any(line.net_weight_kg is None for line in lines):
+                return None
             return sum((line.net_weight_kg for line in lines), Decimal('0'))
         return super().get_attribute(instance)
 
@@ -598,6 +601,13 @@ class QualityShipmentSerializer(PieceRequestSerializer):
         instance = QualityShipment.objects.select_for_update().get(pk=instance.pk)
         previous_order_id = instance.order_id
         target_order = validated_data.get("order", instance.order)
+        if hasattr(instance, "outboundpackage") and (
+            target_order.pk != previous_order_id or any(
+                key in validated_data and validated_data[key] != getattr(instance, key)
+                for key in ("shipment_no", "shipped_quantity", "shipment_date")
+            )
+        ):
+            raise serializers.ValidationError({"detail": "此包已关联库存出库，不能直接更改出货单号、日期、订单或实发件数。"})
         orders = _lock_piece_orders([previous_order_id, target_order.pk])
         if target_order.pk != previous_order_id and instance.reworks.exists() and any(
             order.source_system == "艾斯霖" for order in orders

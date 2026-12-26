@@ -1,3 +1,4 @@
+import { OutboundLedger } from '../components/OutboundLedger'
 import { useReadOnly } from '../access'
 import { CameraOutlined, EditOutlined, InboxOutlined, MinusCircleOutlined, PlusOutlined, PrinterOutlined, QrcodeOutlined, SearchOutlined, SwapOutlined } from '@ant-design/icons'
 import { Alert, App, Button, Card, Col, Descriptions, Drawer, Empty, Form, Input, InputNumber, Modal, Row, Select, Space, Statistic, Table, Tag, Typography } from 'antd'
@@ -452,7 +453,7 @@ export function InventoryPage({ initialLocationCode, onLocationDetailClose }: { 
       <PageTitle
         title="成品库存"
         description="成品和暂存库存均可直接入库、人工选取出库；流程卡仍在品检出货页面单独扫描，不会重复扣减库存。"
-        extra={<Space wrap className="inventory-actions"><Button icon={<QrcodeOutlined />} onClick={() => setScanPurpose('LOOKUP')}>扫码查库位</Button><Button icon={<PrinterOutlined />} onClick={() => setPrintOpen(true)}>打印库位标签</Button><Button disabled={readOnly} icon={<SwapOutlined />} onClick={() => openOutbound()}>库存出库</Button><Button disabled={readOnly} type="primary" icon={<InboxOutlined />} onClick={() => setReceiptOpen(true)}>直接入库</Button></Space>}
+        extra={<Space wrap className="inventory-actions"><OutboundLedger readOnly={readOnly} /><Button icon={<QrcodeOutlined />} onClick={() => setScanPurpose('LOOKUP')}>扫码查库位</Button><Button icon={<PrinterOutlined />} onClick={() => setPrintOpen(true)}>打印库位标签</Button><Button disabled={readOnly} icon={<SwapOutlined />} onClick={() => openOutbound()}>库存出库</Button><Button disabled={readOnly} type="primary" icon={<InboxOutlined />} onClick={() => setReceiptOpen(true)}>直接入库</Button></Space>}
       />
 
       {sourceReturn && <Button href={sourceReturn}>返回待办筛选</Button>}

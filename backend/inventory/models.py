@@ -277,6 +277,39 @@ class InventoryOutboundLine(TimeStampedModel):
     outbound = models.ForeignKey(InventoryOutbound, related_name="lines", on_delete=models.PROTECT)
     container = models.ForeignKey(InventoryContainer, related_name="outbound_lines", on_delete=models.PROTECT)
     quantity = models.PositiveIntegerField("出库数量", validators=[MinValueValidator(1)])
+    # Old lines stay NULL. Never infer a historical product/grade snapshot during migration.
+    source_snapshot = models.JSONField(null=True, editable=False)
+
+
+class OutboundPackage(models.Model):
+    """A physical package already recorded by the ordinary delivery or supplement service."""
+    request_id = models.UUIDField(db_index=True)
+    digest = models.CharField(max_length=64)
+    reference = models.CharField(max_length=100, unique=True)
+    recorded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    recorded_at = models.DateTimeField(auto_now_add=True)
+    checked_history = models.BooleanField(default=False)
+    shipment = models.OneToOneField("quality.QualityShipment", null=True, on_delete=models.PROTECT)
+    batch = models.OneToOneField("quality.QualityShipmentBatch", null=True, on_delete=models.PROTECT)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=(
+                Q(shipment__isnull=False, batch__isnull=True) | Q(shipment__isnull=True, batch__isnull=False)
+            ), name="outbound_one_delivery"),
+        ]
+
+
+class OutboundShare(models.Model):
+    package = models.ForeignKey(OutboundPackage, on_delete=models.PROTECT, related_name="shares")
+    line = models.ForeignKey(InventoryOutboundLine, on_delete=models.PROTECT, related_name="shares")
+    quantity = models.PositiveIntegerField()
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=Q(quantity__gt=0), name="outbound_positive_share"),
+            models.UniqueConstraint(fields=["package", "line"], name="outbound_once_per_package"),
+        ]
 
 
 class MaterialRemainder(TimeStampedModel):

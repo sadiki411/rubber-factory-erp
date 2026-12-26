@@ -1,4 +1,5 @@
 from functools import wraps
+from uuid import UUID
 import random
 import time
 
@@ -16,6 +17,7 @@ from drf_spectacular.utils import extend_schema
 
 from erp.pagination import PublicLocationHistoryPagination
 
+from . import outbound_shipping
 from .models import (
     InventoryBatch,
     InventoryContainer,
@@ -380,7 +382,7 @@ class InventoryReturnReceiptView(APIView):
 
 
 class InventoryOutboundViewSet(viewsets.ModelViewSet):
-    queryset = InventoryOutbound.objects.all().select_related("order", "created_by").prefetch_related("lines__container__batch__product")
+    queryset = InventoryOutbound.objects.order_by('-created_at', '-id').select_related("order", "created_by").prefetch_related("lines__container__batch__product")
     pagination_class = InventoryPagination
     http_method_names = ["get", "post", "head", "options"]
 
@@ -395,6 +397,31 @@ class InventoryOutboundViewSet(viewsets.ModelViewSet):
         except ValueError as exc:
             raise ValidationError({"detail": str(exc)}) from exc
         return Response(InventoryOutboundReadSerializer(outbound).data, status=status.HTTP_201_CREATED)
+
+    @extend_schema(responses=dict, parameters=[outbound_shipping.LedgerQuery])
+    @action(detail=False, methods=["get"], url_path="ledger")
+    def ledger(self, request):
+        rows = self.paginate_queryset(outbound_shipping.line_query(request.query_params))
+        return self.get_paginated_response(outbound_shipping.describe_lines(rows))
+
+    @extend_schema(request=outbound_shipping.DispatchInput, responses={201: dict})
+    @action(detail=False, methods=["post"], url_path="dispatch")
+    @inventory_receipt_retry
+    def record_packages(self, request):
+        try:
+            receipt = outbound_shipping.dispatch_packages(request.data, request)
+        except IntegrityError as exc:
+            raise InventoryWriteConflict("该凭据已使用，请查原实发包。") from exc
+        return Response(receipt, status=201)
+
+    @extend_schema(responses=dict)
+    @action(detail=False, methods=["get"], url_path=r"dispatch/(?P<key>[0-9a-fA-F-]{36})")
+    def dispatch_receipt(self, request, key=None):
+        try:
+            receipt = outbound_shipping.get_receipt(UUID(key))
+        except ValueError as exc:
+            raise ValidationError({"detail": "请求编号不正确。"}) from exc
+        return Response(receipt, status=200 if receipt["packages"] else 404)
 
     def destroy(self, request, *args, **kwargs):
         raise ValidationError({"detail": "库存出库单不可直接删除，请使用冲销流程。"})
