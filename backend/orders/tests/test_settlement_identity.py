@@ -106,6 +106,25 @@ class SettlementIdentityTests(TestCase):
         )
         self.assert_isolated([line()], "多个产品档案")
 
+    def test_factory_project_and_separate_spec_require_both_plus_customer_evidence(self):
+        ProductSpecification.objects.filter(pk=self.product.pk).update(customer_product_no=line().project)
+        self.assert_isolated([line()], "缺少")
+        order = self.order()
+        direct = resolve_identities([line()])[line().month, line().code]
+        self.assertEqual((direct.product_id, direct.order_ids), (self.product.pk, (order.pk,)))
+        fallback = resolve_identities([line(item_no="2")])[line().month, line().code]
+        self.assertEqual((fallback.product_id, fallback.evidence), (self.product.pk, "CUSTOMER_PRODUCT"))
+        self.assert_isolated([line(spec="TEST")], "不一致")
+        self.assert_isolated([line(material="M002")], "不一致")
+        self.assert_isolated([line(project="ZZ-TEST-M0001")], "未找到")
+
+    def test_project_only_and_project_with_spec_cannot_resolve_to_two_products(self):
+        self.order()
+        ProductSpecification.objects.create(
+            customer_product_no=line().project, specification=line().spec, material=line().material,
+        )
+        self.assert_isolated([line(), line(month="2027-03")], "多个产品档案")
+
     def test_direct_wrong_or_unknown_customer_prevents_other_order_fallback(self):
         self.order(item_no="2")
         order = self.order(source_system="艾斯霖")

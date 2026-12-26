@@ -89,7 +89,10 @@ def _resolve_code(rows, codes_by_item, products, by_item, by_product):
     linked_ids = {order.product_specification_id for order in orders}
     if len(linked_ids - {None}) > 1:
         return reject("同一结算编号的订单指向多个产品档案，请核实全部账月。")
-    candidates = products[name]
+    # Factory contact imports store 项目号 separately from 规格. Some records
+    # carry the statement's 项目号/规格 instead. Check both before deciding
+    # uniqueness, then verify the product and order physical fields below.
+    candidates = products[project] + products[name]
     if not candidates:
         return reject("未找到完整客户料号对应的产品档案。")
     if len(candidates) != 1:
@@ -133,7 +136,7 @@ def resolve_identities(rows) -> dict[tuple[str, str], Match]:
     for row in rows:
         by_code[row.code].append(row)
         codes_by_item[_item(row)].add(row.code)
-        names.add(_key(row.full_name))
+        names.update((_key(row.project), _key(row.full_name)))
     indexes = _indexes(names, codes_by_item)
     result = {}
     for code, group in by_code.items():

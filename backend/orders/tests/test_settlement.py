@@ -26,7 +26,7 @@ class PriceImportTests(APITestCase):
         cls.user = get_user_model().objects.create_user("sample-manager")
         cls.user.groups.add(Group.objects.create(name=BUSINESS_MANAGER_GROUP_NAME))
         cls.product = ProductSpecification.objects.create(
-            customer_product_no="ZZ-TEST-N9999-Y999/TEST", specification="TEST", material="N9999",
+            customer_product_no="ZZ-TEST-N9999-Y999", specification="TEST", material="N9999",
         )
         cls.order = QualityOrder.objects.create(
             order_no="99-Z999-1234567890", item_no="1", order_quantity=50, source_system="翔邦",
